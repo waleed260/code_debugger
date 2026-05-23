@@ -661,24 +661,28 @@ Base URL: `http://localhost:5000` (local) or `https://your-app.vercel.app`
 
 ## Web UI
 
-Two dark-themed terminal-style HTML pages:
+Three dark-themed terminal-style UIs:
 
 ### Debugger UI (`/`)
-- Error trace textarea with Ctrl+Enter to submit
-- Optional failing file/line inputs
-- Animated loading overlay showing agent progression (Debug Sleuth → Solution Architect → Reliability Engineer)
-- Results display with PASS/FAIL badge
-- Agent info cards with feature lists
-- Escape to cancel loading
+- Terminal/CLI aesthetic with `$` prompt-style input, Ctrl+Enter to submit
+- 10 animated specialized agent tags (trace, deps, runtime, dataflow, fix, validate, regression, security, perf, refactor)
+- Result card with PASS/FAIL pill and agent count meta
+- Radial gradient background + grid overlay, staggered entrance animations
+- Smooth CSS transitions, responsive breakpoints, `prefers-reduced-motion` support
 
 ### Infrastructure UI (`/infrastructure`)
-- Tab-based layout (Dashboard, Full Audit, Incident)
-- Dashboard: 5 agent cards with individual run buttons
-- Full Audit: runs all 5 agents sequentially
-- Incident: textarea for incident description with response button
-- Scrollable results with agent-labeled sections
+- Card-grid dashboard with 5 color-coded agent cards (Infrastructure, Security, Performance, Cost, Incident)
+- Select dropdown or card click to pick an agent, Run Selected + Full Audit buttons
+- Sequential progress indicator with done/fail/pending/running states for Full Audit
+- Duration tracking, status badges, scrollable result panel
+- Staggered card entrance animation, responsive single-column on mobile
 
-Both UIs use a shared design system: JetBrains Mono font, dark background (`#06080f`), green accent (`#22C55E`), responsive layout, accessible focus states, and reduced-motion support.
+### Advanced Pipeline UI (`/v2/`)
+- 6-stage pipeline bar (Enrich, RCA, Fix, Validate, Security, Repair) with active/done states
+- Agent execution timeline with staggered item reveals
+- Confidence score, agent count, repair iterations, session ID meta
+
+All UIs use a shared design system: JetBrains Mono code font, dark background (`#09090b`), green accent (`#10b981`), consistent spacing/radius/easing tokens, accessible focus-visible outlines, and `prefers-reduced-motion` support.
 
 ---
 
@@ -714,7 +718,7 @@ SQLite database managed by `SessionManager` in `session_manager.py`.
 | `delete_session(session_id)` | Hard delete session + all related data |
 | `list_sessions(status, limit)` | List sessions with optional status filter |
 
-A legacy module `database.py` exists with similar but simpler functionality (3 tables: sessions, agent_interactions, bugs) — currently unused.
+A legacy `database.py` module existed with similar functionality—removed in favor of `session_manager.py`.
 
 ---
 
@@ -907,7 +911,6 @@ code_debugger/
 │       ├── infra_orchestrator.py # Orchestrator for infrastructure agents
 │       ├── main.py               # CLI entry points and sample sessions
 │       ├── session_manager.py    # SQLite session management
-│       ├── database.py           # Simpler SQLite module (legacy/unused)
 │       ├── orchestrator.py       # Legacy re-export for backward compat
 │       ├── orchestrator_v2.py    # V2 orchestrator (AI-first, repair loop)
 │       ├── sandbox.py            # Execution sandbox (Docker, multi-language)
@@ -993,20 +996,18 @@ All Phase 1 and Phase 2 items from **[PRD.md](PRD.md)** are now **implemented**:
 
 3. **Ephemeral storage on Vercel** — The `/tmp/debug_sessions.db` path is serverless-ephemeral; data is lost between cold starts.
 
-4. **Two database modules** — `database.py` (simpler, 3 tables) and `session_manager.py` (full-featured) coexist. Only `session_manager.py` is used; `database.py` is dead code.
+4. **Security tools are limited** — Port scanner checks only 15 ports; SSL checker has no certificate chain validation; log analysis is simple regex matching.
 
-5. **Security tools are limited** — Port scanner checks only 15 ports; SSL checker has no certificate chain validation; log analysis is simple regex matching.
+5. **Cost Manager doesn't connect to cloud billing APIs** — It analyzes local resource usage but has no integration with AWS/Azure/GCP billing APIs.
 
-6. **Cost Manager doesn't connect to cloud billing APIs** — It analyzes local resource usage but has no integration with AWS/Azure/GCP billing APIs.
+6. **No type hints for complex dict returns** — Some tool return types use `Dict`/`Any` without specific type definitions.
 
-7. **No type hints for complex dict returns** — Some tool return types use `Dict`/`Any` without specific type definitions.
+7. **Commented-out imports** — Several files contain commented-out imports (e.g., `# from datetime import datetime` in `session_manager.py` and `main.py`).
 
-8. **Commented-out imports** — Several files contain commented-out imports (e.g., `# from datetime import datetime` in `session_manager.py` and `main.py`).
+8. **Model string disconnect** — `DebuggingOrchestrator.__init__` defaults model to `"gpt-4o"` as a string, but the actual agents use `OPENROUTER_MODEL` from environment variables.
 
-9. **Model string disconnect** — `DebuggingOrchestrator.__init__` defaults model to `"gpt-4o"` as a string, but the actual agents use `OPENROUTER_MODEL` from environment variables.
+9. **Fast debugger dictionary incomplete** — Covers 20+ error types but misses compound/custom exceptions like `json.JSONDecodeError`.
 
-10. **Fast debugger dictionary incomplete** — Covers 20+ error types but misses compound/custom exceptions like `json.JSONDecodeError`.
+10. **`run_async()` helper is fragile** — The helper in `v1_agents.py` has complex event loop handling that could fail in threaded environments.
 
-11. **`run_async()` helper is fragile** — The helper in `v1_agents.py` has complex event loop handling that could fail in threaded environments.
-
-12. **No caching for LLM responses** — Every agent run makes fresh API calls; no caching for repeated error patterns.
+11. **No caching for LLM responses** — Every agent run makes fresh API calls; no caching for repeated error patterns.
