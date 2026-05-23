@@ -452,16 +452,21 @@ Migrated from Flask for native async, websocket streaming, auto OpenAPI docs, an
 uv run uvicorn api_v2.server:app --host 0.0.0.0 --port 8000 --reload
 ```
 
-**Endpoints:**
+**Local endpoints:**
 
 | Endpoint | Method | Description |
 |---|---|---|
 | `/` | GET | V2 Web UI |
-| `/health` | GET | Health check with timestamp |
-| `/debug` | POST | Run full V2 debugging pipeline |
-| `/metrics` | GET | Observability report |
-| `/agents` | GET | List all agents with roles |
+| `/v2/` | GET | V2 Web UI (Vercel alias) |
+| `/v2/health` | GET | Health check with timestamp |
+| `/v2/debug` | POST | Run full V2 debugging pipeline |
+| `/v2/metrics` | GET | Observability report |
+| `/v2/agents` | GET | List all agents with roles |
 | `/ws/debug` | WebSocket | Streaming debug with real-time agent progress |
+
+**On Vercel**, all V2 endpoints are prefixed with `/v2/`:
+`https://code-debugger-five.vercel.app/v2/` (UI)
+`https://code-debugger-five.vercel.app/v2/debug` (API)
 
 **WebSocket streaming** sends events:
 - `{"type": "status", "stage": "...", "message": "..."}` — progress updates
@@ -602,6 +607,8 @@ File: `code_debugger_cli.py`
 | `--failing-file PATH` | Specify failing file path |
 | `--failing-line N` | Specify failing line number |
 | `--error-message STR` | Direct error trace string |
+| `--scan-file PATH` | Scan Python file for all bugs (no traceback needed) |
+| `--json` | Output results as JSON |
 | `--run-sample` | Run a sample IndexError session |
 | `--list-sessions` | List all stored sessions |
 | `--session-report ID` | Get report for a specific session ID |
@@ -611,7 +618,7 @@ File: `code_debugger_cli.py`
 
 ## Web API (Flask)
 
-Base URL: `http://localhost:5000` (local) or `https://your-app.vercel.app`
+Base URL: `http://localhost:5000` (local) or `https://code-debugger-five.vercel.app`
 
 | Endpoint | Method | Description |
 |---|---|---|
@@ -786,6 +793,9 @@ python code_debugger_cli.py --error-message "IndexError: list index out of range
 # Debug from a file
 python code_debugger_cli.py --error-file error_trace.txt --failing-file app.py
 
+# Scan a Python file for all bugs (no traceback required)
+python code_debugger_cli.py --scan-file app.py --json
+
 # List all sessions
 python code_debugger_cli.py --list-sessions
 
@@ -862,18 +872,29 @@ python test_fix.py
 
 The project is configured for serverless deployment on Vercel:
 
+**Live URL:** `https://code-debugger-five.vercel.app/`
+
+| Page | URL |
+|---|---|
+| Debugger UI | `/` |
+| Infrastructure UI | `/infrastructure` |
+| V2 Advanced Pipeline | `/v2/` |
+
 ```bash
 # Install Vercel CLI
 npm i -g vercel
 
 # Deploy
 vercel deploy
+
+# Promote preview to production (if needed)
+vercel alias set <preview-url> code-debugger-five.vercel.app
 ```
 
 Configuration (`vercel.json`):
 - Runtime: Python 3.12 via `@vercel/python`
-- Entry point: `api/index.py`
-- All routes (`/(.*)`) map to `api/index.py`
+- Entry points: `api/index.py` (V1 Flask) and `api_v2/server.py` (V2 FastAPI)
+- Route `/v2/(.*)` → `api_v2/server.py`, all others `/(.*)` → `api/index.py`
 - Database path: `/tmp/debug_sessions.db` (ephemeral on Vercel)
 
 ---
