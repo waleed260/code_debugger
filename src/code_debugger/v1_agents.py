@@ -783,7 +783,6 @@ def _analyze_source_code(code: str) -> Dict[str, Any]:
             elif old:
                 lines_list.append(f' {ln}| {old}')
         lines_list.append('```\n')
-        lines_list.append(fixed_code)
     elif issues:
         annotated = list(lines)
         for issue in issues:
@@ -1215,18 +1214,62 @@ class SyncDebuggingOrchestrator(DebuggingOrchestrator):
         return run_async(_run())
 
     def run_full_debugging_cycle(self, error_context: Dict[str, Any]) -> Dict[str, Any]:
-        """Synchronous version with fast single-agent mode."""
-        print("🚀 Debug Agent: Analyzing, fixing, and validating...")
-        fast_result = run_fast_debug(None, error_context)
+        """
+        Run the complete three-agent debugging cycle (synchronous).
+        Uses AI agents first, falls back to fast local debugger on failure.
+        """
+        try:
+            print("🔍 Debug Sleuth: Performing root cause analysis...")
+            sleuth_result = self.run_debug_sleuth(error_context)
 
-        print("🎉 Debugging cycle completed!")
+            print("🔧 Solution Architect: Creating a fix...")
+            architect_result = self.run_solution_architect(sleuth_result['final_output'])
+
+            print("✅ Reliability Engineer: Validating the fix...")
+            validator_result = self.run_reliability_engineer(
+                architect_result['final_output'],
+                sleuth_result['final_output']
+            )
+
+            print("🎉 Debugging cycle completed!")
+            return {
+                'session_history': self.session_history,
+                'root_cause_analysis': sleuth_result,
+                'solution_architecture': architect_result,
+                'reliability_validation': validator_result,
+                'final_report': validator_result['final_output'],
+                'validation_passed': validator_result.get('validation_passed', False)
+            }
+        except Exception as e:
+            print(f"⚠️ AI pipeline failed ({e}), falling back to fast local debugger...")
+            fast_result = run_fast_debug(None, error_context)
+            return {
+                'session_history': [fast_result],
+                'root_cause_analysis': fast_result,
+                'solution_architecture': fast_result,
+                'reliability_validation': fast_result,
+                'final_report': fast_result['final_output'],
+                'validation_passed': fast_result['validation'] == 'PASS'
+            }
+
+    def list_all_sessions(self) -> List[Dict[str, Any]]:
+        """List all debugging sessions."""
+        return self.session_manager.list_sessions()
+
+    def get_session_report(self, session_id: str) -> Dict[str, Any]:
+        """Get a report for a specific session."""
+        session = self.session_manager.get_session(session_id)
+        if not session:
+            return {"error": f"Session {session_id} not found"}
+        interactions = self.session_manager.get_session_interactions(session_id)
+        bugs = self.session_manager.get_session_bugs(session_id)
         return {
-            'session_history': [fast_result],
-            'root_cause_analysis': fast_result,
-            'solution_architecture': fast_result,
-            'reliability_validation': fast_result,
-            'final_report': fast_result['final_output'],
-            'validation_passed': fast_result['validation'] == 'PASS'
+            "session_id": session_id,
+            "status": session.get("status", "unknown"),
+            "created_at": session.get("created_at", ""),
+            "interactions_count": len(interactions),
+            "bugs_found": len(bugs),
+            "bugs": bugs,
         }
 
     def run_fast(self, error_context: Dict[str, Any]) -> Dict[str, Any]:

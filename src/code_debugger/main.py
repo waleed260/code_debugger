@@ -62,8 +62,6 @@ async def run_sample_debugging_session_async():
 IndexError: list index out of range""",
         "failing_file": "example.py",
         "failing_line": 15,
-        # from datetime import datetime
-        # from pathlib import Path
         "inputs": {"numbers": [1, 2, 3], "index": 2},
         "codebase_path": ".",
     }

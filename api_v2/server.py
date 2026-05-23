@@ -229,92 +229,163 @@ INDEX_HTML = """<!DOCTYPE html>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1.0">
 <meta name="theme-color" content="#09090b">
-<title>Code Debugger — Advanced</title>
+<title>Code Debugger — Advanced Pipeline</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Inter:opsz,wght@14..32,400;14..32,500;14..32,600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Inter:opsz,wght@14..32,400;14..32,500;14..32,600;14..32,700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
 <style>
 *,*::before,*::after{margin:0;padding:0;box-sizing:border-box}
-:root{--bg:#09090b;--surface:#111113;--elevated:#1a1a1e;--border:#27272a;--text:#fafafa;--secondary:#a1a1aa;--muted:#52525b;--accent:#10b981;--accent-dim:rgba(16,185,129,0.08);--font:'Inter',sans-serif;--mono:'JetBrains Mono',monospace;--radius:12px;--sm:8px}
-body{font-family:var(--font);background:var(--bg);color:var(--text);min-height:100vh;font-size:14px;line-height:1.6;-webkit-font-smoothing:antialiased;display:flex;flex-direction:column}
+:root{--bg:#09090b;--surface:#111113;--elevated:#1a1a1e;--border:#27272a;--text:#fafafa;--secondary:#a1a1aa;--muted:#52525b;--accent:#10b981;--accent-dim:rgba(16,185,129,0.08);--accent-glow:rgba(16,185,129,0.12);--accent-b:rgba(16,185,129,0.06);--danger:#ef4444;--danger-dim:rgba(239,68,68,0.08);--warning:#f59e0b;--info:#06b6d4;--font:'Inter',sans-serif;--mono:'JetBrains Mono',monospace;--radius:14px;--sm:8px;--ease:0.2s cubic-bezier(0.16,1,0.3,1)}
+body{font-family:var(--font);background:var(--bg);color:var(--text);min-height:100vh;font-size:14px;line-height:1.6;-webkit-font-smoothing:antialiased;display:flex;flex-direction:column;position:relative;overflow-x:hidden}
+body::before{content:'';position:fixed;inset:0;background:radial-gradient(ellipse at 50% 0%,rgba(16,185,129,0.025) 0%,transparent 60%),repeating-linear-gradient(90deg,transparent,transparent 48px,rgba(255,255,255,0.006) 48px,rgba(255,255,255,0.006) 49px);pointer-events:none;z-index:0}
 ::selection{background:var(--accent);color:#09090b}
 :focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:6px}
-.container{max-width:680px;margin:0 auto;padding:48px 20px 32px;width:100%;flex:1}
-.logo{display:flex;align-items:center;gap:8px;margin-bottom:32px}
-.logo-icon{width:28px;height:28px;border-radius:7px;background:var(--accent);display:flex;align-items:center;justify-content:center;font-size:13px;color:#09090b;font-weight:700;font-family:var(--mono);margin-right:2px}
-.logo-text{font-size:1rem;font-weight:600;letter-spacing:-0.01em}
-.logo .sub{font-size:0.6rem;color:var(--muted);margin-left:auto}
-.input-area{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:6px;transition:border-color 0.15s}
-.input-area:focus-within{border-color:var(--accent)}
-textarea{width:100%;background:transparent;border:none;padding:10px 12px;font-family:var(--mono);font-size:0.82rem;color:var(--text);resize:none;min-height:60px;max-height:300px;line-height:1.5}
+.container{max-width:800px;margin:0 auto;padding:44px 24px 32px;width:100%;flex:1;position:relative;z-index:1}
+header{display:flex;align-items:center;justify-content:space-between;margin-bottom:36px}
+.header-left{display:flex;align-items:center;gap:10px}
+.logo-icon{width:34px;height:34px;border-radius:9px;background:linear-gradient(135deg,var(--accent),rgba(16,185,129,0.5));display:flex;align-items:center;justify-content:center;font-size:12px;color:#09090b;font-weight:700;font-family:var(--mono);position:relative}
+.logo-text{font-size:1rem;font-weight:600;letter-spacing:-0.02em}
+.header-right{display:flex;align-items:center;gap:8px}
+.header-right a{padding:6px 12px;border:1px solid var(--border);border-radius:8px;font-size:0.6rem;color:var(--muted);text-decoration:none;transition:all var(--ease);font-weight:500}
+.header-right a:hover{color:var(--accent);border-color:var(--accent);background:var(--accent-b)}
+.pipeline-status{display:flex;align-items:center;gap:10px;margin-bottom:20px;padding:10px 16px;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius)}
+.pipeline-status .stages{display:flex;gap:6px;flex:1;flex-wrap:wrap}
+.pipeline-status .stage{display:flex;align-items:center;gap:5px;font-size:0.58rem;font-family:var(--mono);color:var(--muted);padding:3px 8px;border-radius:5px;background:var(--elevated);border:1px solid var(--border);opacity:0.35;transition:all 0.3s ease}
+.pipeline-status .stage.active{opacity:1;border-color:var(--accent);background:var(--accent-dim);color:var(--accent)}
+.pipeline-status .stage.done{opacity:1;border-color:var(--accent);background:var(--accent-b);color:var(--secondary)}
+.pipeline-status .stage .pulse{width:5px;height:5px;border-radius:50%;background:var(--accent);animation:pl 1.2s ease-in-out infinite}
+@keyframes pl{0%,100%{opacity:1;transform:scale(1)}50%{opacity:0.3;transform:scale(0.6)}}
+.input-shell{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);transition:border-color 0.3s ease,box-shadow 0.3s ease}
+.input-shell:focus-within{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent-dim),0 0 30px var(--accent-glow)}
+textarea{width:100%;background:transparent;border:none;padding:14px 16px 10px;font-family:var(--mono);font-size:0.82rem;color:var(--text);resize:vertical;min-height:80px;max-height:280px;line-height:1.6}
 textarea:focus{outline:none}
 textarea::placeholder{color:var(--muted)}
-.input-footer{display:flex;align-items:center;justify-content:space-between;padding:4px 12px 6px}
-.input-footer span{font-size:0.6rem;color:var(--muted)}
-.send-btn{width:28px;height:28px;border-radius:6px;border:none;background:var(--accent);color:#09090b;cursor:pointer;display:flex;align-items:center;justify-content:center;transition:opacity 0.15s}
-.send-btn:hover{opacity:0.85}
-.send-btn:disabled{opacity:0.2;cursor:default}
-.send-btn svg{width:14px;height:14px}
-.output{display:none;margin-top:16px;padding:14px 18px;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);font-family:var(--mono);font-size:0.72rem;line-height:1.5;white-space:pre-wrap;color:var(--secondary);max-height:480px;overflow-y:auto}
-.output.show{display:block}
-.output .pass{color:var(--accent);font-weight:600}
-.output .fail{color:#ef4444;font-weight:600}
-.meta{display:none;margin-top:8px;font-size:0.6rem;color:var(--muted);font-family:var(--mono);gap:12px;flex-wrap:wrap}
-.meta.show{display:flex}
-.meta span{background:var(--elevated);padding:2px 8px;border-radius:4px;border:1px solid var(--border)}
-.loading{display:none;align-items:center;gap:8px;margin-top:16px;padding:10px 14px}
-.loading.show{display:flex}
-.loading .ring{width:16px;height:16px;border:2px solid var(--border);border-top-color:var(--accent);border-radius:50%;animation:s 0.7s linear infinite;flex-shrink:0}
+.input-footer{display:flex;align-items:center;justify-content:space-between;padding:4px 16px 10px}
+.input-footer .hint{font-size:0.58rem;color:var(--muted);font-family:var(--mono)}
+.input-footer .hint kbd{display:inline-flex;padding:1px 5px;background:var(--elevated);border:1px solid var(--border);border-radius:3px;font-family:var(--mono);font-size:0.5rem;color:var(--secondary);margin:0 2px}
+.send-btn{width:32px;height:32px;border-radius:8px;border:none;background:var(--accent);color:#09090b;cursor:pointer;display:flex;align-items:center;justify-content:center;transition:all var(--ease)}
+.send-btn:hover{box-shadow:0 0 20px var(--accent-glow);transform:translateY(-1px)}
+.send-btn:disabled{opacity:0.2;cursor:default;transform:none;box-shadow:none}
+.send-btn svg{width:15px;height:15px}
+.result-card{display:none;margin-top:16px;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);overflow:hidden}
+.result-card.show{display:block;animation:rs 0.35s cubic-bezier(0.16,1,0.3,1)}
+@keyframes rs{0%{opacity:0;transform:translateY(8px)}100%{opacity:1;transform:translateY(0)}}
+.result-header{display:flex;align-items:center;justify-content:space-between;padding:14px 20px;border-bottom:1px solid var(--border)}
+.result-header .left{display:flex;align-items:center;gap:10px}
+.result-header .left span{font-size:0.6rem;color:var(--muted);font-family:var(--mono)}
+.result-header .right{display:flex;align-items:center;gap:8px}
+.pill{display:inline-flex;align-items:center;gap:4px;padding:3px 12px;border-radius:20px;font-size:0.6rem;font-weight:600}
+.pill svg{width:10px;height:10px}
+.pill.pass{background:var(--accent-dim);color:var(--accent);border:1px solid rgba(16,185,129,0.25)}
+.pill.fail{background:var(--danger-dim);color:var(--danger);border:1px solid rgba(239,68,68,0.25)}
+.pill.running{background:var(--accent-dim);color:var(--accent);border:1px solid rgba(16,185,129,0.25)}
+.pill.running .sp{width:8px;height:8px;border:1.5px solid var(--accent);border-top-color:transparent;border-radius:50%;animation:s 0.6s linear infinite}
 @keyframes s{to{transform:rotate(360deg)}}
-.loading span{font-size:0.72rem;color:var(--muted)}
-.loading .dots::after{content:'';animation:d 1.5s steps(4,end) infinite}
-@keyframes d{0%{content:''}25%{content:'.'}50%{content:'..'}75%{content:'...'}100%{content:''}}
-.nav{display:flex;gap:6px;margin-top:16px}
-.nav a{padding:6px 10px;border:1px solid var(--border);border-radius:var(--sm);font-size:0.6rem;color:var(--muted);text-decoration:none;transition:color 0.15s,border-color 0.15s}
-.nav a:hover{color:var(--accent);border-color:var(--accent)}
-footer{padding:16px 20px;text-align:center;font-size:0.55rem;color:var(--muted)}
-@media(max-width:600px){.container{padding:24px 14px 16px}textarea{font-size:0.78rem}}
+.result-body{padding:16px 20px 20px}
+.result-pre{background:var(--elevated);border:1px solid var(--border);border-radius:8px;padding:16px;font-family:var(--mono);font-size:0.68rem;line-height:1.6;white-space:pre-wrap;max-height:480px;overflow-y:auto;color:var(--secondary)}
+.result-pre::-webkit-scrollbar{width:4px}
+.result-pre::-webkit-scrollbar-track{background:transparent}
+.result-pre::-webkit-scrollbar-thumb{background:var(--border);border-radius:2px}
+.result-meta{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+.result-meta span{display:inline-flex;align-items:center;gap:4px;padding:3px 10px;background:var(--elevated);border:1px solid var(--border);border-radius:6px;font-size:0.58rem;color:var(--muted);font-family:var(--mono)}
+.result-meta span i{font-style:normal;color:var(--secondary);font-weight:500}
+.timeline{display:none;margin-top:16px;flex-direction:column;gap:4px}
+.timeline.show{display:flex}
+.tl-item{display:flex;align-items:center;gap:10px;padding:7px 12px;background:var(--surface);border:1px solid var(--border);border-radius:8px;font-size:0.62rem;font-family:var(--mono);color:var(--muted);opacity:0;animation:tli 0.3s ease forwards}
+@keyframes tli{to{opacity:1}}
+.tl-item .tl-dot{width:6px;height:6px;border-radius:50%;background:var(--accent);flex-shrink:0}
+.tl-item .tl-name{flex:1;color:var(--secondary)}
+.tl-item .tl-dur{color:var(--muted);font-size:0.55rem}
+.error-box{display:none;margin-top:12px;align-items:flex-start;gap:8px;padding:10px 14px;background:var(--danger-dim);border:1px solid rgba(239,68,68,0.2);border-radius:8px;font-size:0.68rem;color:var(--danger);font-family:var(--mono)}
+.error-box.show{display:flex}
+.error-box svg{width:14px;height:14px;flex-shrink:0;margin-top:1px}
+footer{margin-top:auto;padding:20px 24px;text-align:center;font-size:0.55rem;color:var(--muted);border-top:1px solid var(--border);position:relative;z-index:1}
+@media(max-width:640px){.container{padding:24px 14px 20px}.pipeline-status .stages{gap:4px}.pipeline-status .stage{font-size:0.5rem;padding:2px 6px}}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:0.01ms!important;animation-iteration-count:1!important;transition-duration:0.01ms!important}}
 </style>
 </head>
 <body>
 <div class="container">
-<div class="logo"><div class="logo-icon">v2</div><div class="logo-text">Code Debugger</div><span class="sub">advanced</span></div>
-<div class="input-area">
-<textarea id="input" rows="2" placeholder="Paste an error trace..." autocomplete="off" spellcheck="false">Traceback (most recent call last):
+<header>
+<div class="header-left">
+<div class="logo-icon">v2</div>
+<div class="logo-text">Code Debugger</div>
+</div>
+<div class="header-right">
+<a href="/">Main</a>
+<a href="/infrastructure">Infrastructure</a>
+</div>
+</header>
+<div class="pipeline-status">
+<div class="stages" id="stages">
+<span class="stage active" data-stage="enrich"><span class="pulse"></span> Enrich</span>
+<span class="stage" data-stage="rca"><span class="pulse"></span> RCA</span>
+<span class="stage" data-stage="fix"><span class="pulse"></span> Fix</span>
+<span class="stage" data-stage="validate"><span class="pulse"></span> Validate</span>
+<span class="stage" data-stage="security"><span class="pulse"></span> Security</span>
+<span class="stage" data-stage="repair"><span class="pulse"></span> Repair</span>
+</div>
+</div>
+<div class="input-shell">
+<textarea id="input" rows="3" placeholder="Paste an error trace..." autocomplete="off" spellcheck="false">Traceback (most recent call last):
   File "app.py", line 5, in process_data
     return items[index] + items[index + 1]
 IndexError: list index out of range</textarea>
 <div class="input-footer">
-<span>Ctrl+Enter</span>
+<span class="hint"><kbd>Ctrl</kbd> + <kbd>Enter</kbd> to debug</span>
 <button class="send-btn" id="sendBtn" aria-label="Debug">
-<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="22" y1="2" x2="11" y2="13"/><polyline points="22 2 15 22 11 13 2 9 22 2"/></svg>
+<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09z"/><path d="M12 15l-3-3a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 7.5-6 11a22.35 22.35 0 0 1-4 2z"/><path d="M9 12H4s.55-3.03 2-4c1.62-1.08 5 0 5 0"/><path d="M12 15v5s3.03-.55 4-2c1.08-1.62 0-5 0-5"/></svg>
 </button>
 </div>
 </div>
-<div class="loading" id="loading" role="status"><div class="ring"></div><span>Analyzing<span class="dots"></span></span></div>
-<div class="meta" id="meta"></div>
-<div class="output" id="output" role="region" aria-live="polite"></div>
-<div class="nav"><a href="/">&larr; Main</a><a href="/infrastructure">Infrastructure</a></div>
+<div class="error-box" id="errorBox"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg><span id="errorText"></span></div>
+<div class="result-card" id="resultCard">
+<div class="result-header">
+<div class="left"><span>// pipeline report</span></div>
+<div class="right"><span class="pill running" id="statusPill"><span class="sp"></span> Processing</span></div>
 </div>
-<footer>Code Debugger</footer>
+<div class="result-body">
+<pre class="result-pre" id="resultPre"></pre>
+<div class="result-meta" id="resultMeta"></div>
+</div>
+</div>
+<div class="timeline" id="timeline"></div>
+</div>
+<footer>v2 pipeline &middot; 10 specialized agents &middot; autonomous repair loop</footer>
 <script>
-const input=document.getElementById('input'),send=document.getElementById('sendBtn'),output=document.getElementById('output'),loading=document.getElementById('loading'),meta=document.getElementById('meta');
-function autoResize(){input.style.height='auto';input.style.height=Math.min(input.scrollHeight,300)+'px'}
+const input=document.getElementById('input'),sendBtn=document.getElementById('sendBtn'),errorBox=document.getElementById('errorBox'),errorText=document.getElementById('errorText'),resultCard=document.getElementById('resultCard'),resultPre=document.getElementById('resultPre'),resultMeta=document.getElementById('resultMeta'),statusPill=document.getElementById('statusPill'),stages=document.querySelectorAll('.stage'),timeline=document.getElementById('timeline');
+function autoResize(){input.style.height='auto';input.style.height=Math.min(input.scrollHeight,280)+'px'}
 input.addEventListener('input',autoResize);
-send.addEventListener('click',debug);
+sendBtn.addEventListener('click',debug);
 input.addEventListener('keydown',e=>{if(e.key==='Enter'&&(e.metaKey||e.ctrlKey)){e.preventDefault();debug()}});
+
+const stageList=['enrich','rca','fix','validate','security','repair'];
+function setStage(s){stages.forEach(st=>{st.classList.remove('active','done');const idx=stageList.indexOf(st.dataset.stage);const cur=stageList.indexOf(s);if(idx<cur){st.classList.add('done')}else if(idx===cur){st.classList.add('active')}})}
+
 async function debug(){
 const text=input.value.trim();if(!text)return;
-send.disabled=true;output.classList.remove('show');output.textContent='';meta.classList.remove('show');meta.textContent='';loading.classList.add('show');
+sendBtn.disabled=true;errorBox.classList.remove('show');resultCard.classList.remove('show');resultPre.textContent='';resultMeta.textContent='';timeline.classList.remove('show');timeline.innerHTML='';
+stages.forEach(s=>s.classList.remove('active','done'));
+setStage('enrich');
 try{
 const r=await fetch('/v2/debug',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({error_trace:text,failing_file:'',failing_line:null})});
 const d=await r.json();
-loading.classList.remove('show');
-if(d.success){const passed=d.validation_passed;output.innerHTML=(passed?'<span class=\\"pass\\">PASS</span>\\n\\n':'<span class=\\"fail\\">FAIL</span>\\n\\n')+d.final_report;output.classList.add('show');
-if(d.confidence_score!==undefined){meta.innerHTML='<span>confidence '+Math.round(d.confidence_score*100)+'%</span><span>'+d.agent_timeline.length+' agents</span><span>'+d.repair_iterations+' iterations</span>';meta.classList.add('show')}}
-else{output.innerHTML='<span class="fail">Error:</span> '+(d.detail||'Request failed');output.classList.add('show')}
-}catch(e){loading.classList.remove('show');output.innerHTML='<span class="fail">Connection error</span>';output.classList.add('show')}
-finally{send.disabled=false;input.focus()}}
+setStage('repair');
+if(d.success){
+statusPill.className='pill '+(d.validation_passed?'pass':'fail');
+statusPill.innerHTML=(d.validation_passed?'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg> PASS':'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg> FAIL');
+resultPre.textContent=d.final_report||'No report generated.';
+const meta=[];
+if(d.confidence_score!==undefined)meta.push('<span>confidence <i>'+(d.confidence_score*100).toFixed(0)+'%</i></span>');
+if(d.agent_timeline)meta.push('<span>agents <i>'+d.agent_timeline.length+'</i></span>');
+if(d.repair_iterations!==undefined)meta.push('<span>repair iterations <i>'+d.repair_iterations+'</i></span>');
+if(d.session_id)meta.push('<span>session <i>'+d.session_id.slice(0,8)+'</i></span>');
+resultMeta.innerHTML=meta.join('');
+resultCard.classList.add('show');resultCard.scrollIntoView({behavior:'smooth',block:'nearest'});
+if(d.agent_timeline&&d.agent_timeline.length){timeline.innerHTML='';d.agent_timeline.forEach((a,i)=>{const div=document.createElement('div');div.className='tl-item';div.style.animationDelay=(i*0.05)+'s';div.innerHTML='<div class="tl-dot"></div><span class="tl-name">'+(a.agent||'Agent')+'</span><span class="tl-dur">'+(a.duration_ms?(a.duration_ms/1000).toFixed(1)+'s':'')+'</span>';timeline.appendChild(div)});timeline.classList.add('show')}
+}else{errorText.textContent=d.detail||'Pipeline failed';errorBox.classList.add('show')}
+}catch(e){errorText.textContent='Connection error — server may be offline';errorBox.classList.add('show')}
+finally{sendBtn.disabled=false;input.focus()}}
 </script>
 </body>
 </html>"""
