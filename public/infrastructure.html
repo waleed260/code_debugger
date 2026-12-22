@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="en" style="color-scheme:dark">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1.0">
+<meta name="theme-color" content="#09090b">
+<title>Infrastructure — Multi-Agent Management</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:opsz,wght@14..32,400;14..32,500;14..32,600;14..32,700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+*,*::before,*::after{margin:0;padding:0;box-sizing:border-box}
+:root{--bg:#09090b;--surface:#111113;--elevated:#1a1a1e;--border:#27272a;--text:#fafafa;--secondary:#a1a1aa;--muted:#52525b;--accent:#10b981;--accent-dim:rgba(16,185,129,0.08);--accent-glow:rgba(16,185,129,0.12);--accent-b:rgba(16,185,129,0.06);--danger:#ef4444;--danger-dim:rgba(239,68,68,0.08);--warning:#f59e0b;--info:#06b6d4;--font:'Inter',sans-serif;--mono:'JetBrains Mono',monospace;--radius:14px;--sm:8px;--ease:0.2s cubic-bezier(0.16,1,0.3,1)}
+body{font-family:var(--font);background:var(--bg);color:var(--text);min-height:100vh;font-size:14px;line-height:1.6;-webkit-font-smoothing:antialiased;padding:0;position:relative;overflow-x:hidden}
+body::before{content:'';position:fixed;inset:0;background:radial-gradient(ellipse at 50% 0%,rgba(16,185,129,0.025) 0%,transparent 60%),radial-gradient(ellipse at 100% 100%,rgba(6,182,212,0.015) 0%,transparent 50%);pointer-events:none;z-index:0}
+::selection{background:var(--accent);color:#09090b}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:6px}
+.container{max-width:1000px;margin:0 auto;padding:48px 28px 32px;position:relative;z-index:1}
+nav{display:flex;align-items:center;justify-content:space-between;margin-bottom:44px}
+.nav-left{display:flex;align-items:center;gap:12px}
+.nav-icon{width:36px;height:36px;border-radius:10px;background:linear-gradient(135deg,var(--accent),rgba(16,185,129,0.6));display:flex;align-items:center;justify-content:center;font-size:13px;color:#09090b;font-weight:700;font-family:var(--mono)}
+.nav-text{font-size:1.05rem;font-weight:600;letter-spacing:-0.02em}
+.nav-links{display:flex;gap:10px}
+.nav-links a{padding:7px 14px;border:1px solid var(--border);border-radius:8px;font-size:0.65rem;color:var(--muted);text-decoration:none;transition:all var(--ease);font-weight:500}
+.nav-links a:hover{color:var(--accent);border-color:var(--accent);background:var(--accent-b)}
+.page-header{margin-bottom:28px}
+.page-header h1{font-size:1.2rem;font-weight:600;letter-spacing:-0.01em;margin-bottom:4px}
+.page-header h1 span{color:var(--accent)}
+.page-header p{font-size:0.68rem;color:var(--muted);font-family:var(--mono)}
+.agent-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:14px;margin-bottom:20px}
+.agent-card{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:0;overflow:hidden;transition:all var(--ease);cursor:pointer;animation:ca 0.45s cubic-bezier(0.16,1,0.3,1) backwards}
+.agent-card:nth-child(1){animation-delay:0s}
+.agent-card:nth-child(2){animation-delay:0.06s}
+.agent-card:nth-child(3){animation-delay:0.12s}
+.agent-card:nth-child(4){animation-delay:0.18s}
+.agent-card:nth-child(5){animation-delay:0.24s}
+@keyframes ca{0%{opacity:0;transform:translateY(12px)}100%{opacity:1;transform:translateY(0)}}
+.agent-card:hover{border-color:rgba(16,185,129,0.3);transform:translateY(-2px);box-shadow:0 8px 30px rgba(0,0,0,0.2)}
+.agent-card.selected{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent-dim),0 8px 30px rgba(0,0,0,0.2)}
+.agent-card-head{display:flex;align-items:center;gap:12px;padding:16px 18px;border-bottom:1px solid var(--border)}
+.agent-card-icon{width:32px;height:32px;border-radius:8px;display:flex;align-items:center;justify-content:center;font-size:13px;flex-shrink:0}
+.agent-card-icon.green{background:var(--accent-dim);color:var(--accent)}
+.agent-card-icon.blue{background:rgba(6,182,212,0.1);color:var(--info)}
+.agent-card-icon.amber{background:rgba(245,158,11,0.1);color:var(--warning)}
+.agent-card-icon.red{background:var(--danger-dim);color:var(--danger)}
+.agent-card-info{min-width:0}
+.agent-card-info .name{font-size:0.78rem;font-weight:600;color:var(--text);letter-spacing:-0.01em}
+.agent-card-info .role{font-size:0.6rem;color:var(--muted);margin-top:1px}
+.agent-card-body{padding:14px 18px}
+.agent-card-body .desc{font-size:0.62rem;color:var(--secondary);line-height:1.5;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.agent-card-body .tools{margin-top:8px;display:flex;gap:4px;flex-wrap:wrap}
+.agent-card-body .tools span{font-size:0.5rem;padding:1px 6px;background:var(--elevated);border:1px solid var(--border);border-radius:3px;color:var(--muted);font-family:var(--mono)}
+.action-bar{display:flex;align-items:center;gap:10px;margin-bottom:20px;flex-wrap:wrap}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:7px;padding:10px 20px;border:none;border-radius:8px;font-family:var(--font);font-size:0.72rem;font-weight:600;cursor:pointer;transition:all var(--ease)}
+.btn svg{width:14px;height:14px}
+.btn-primary{background:var(--accent);color:#09090b}
+.btn-primary:hover{box-shadow:0 0 24px var(--accent-glow);transform:translateY(-1px)}
+.btn-primary:active{transform:translateY(0)}
+.btn-primary:active{transform:translateY(0)}
+.btn-primary:disabled{opacity:0.25;cursor:default;transform:none;box-shadow:none}
+.btn-secondary{background:var(--elevated);color:var(--secondary);border:1px solid var(--border)}
+.btn-secondary:hover{border-color:var(--accent);color:var(--accent);background:var(--accent-b)}
+.btn-secondary:disabled{opacity:0.25;cursor:default}
+.btn-outline{background:transparent;color:var(--secondary);border:1px solid var(--border)}
+.btn-outline:hover{border-color:var(--accent);color:var(--accent)}
+.result-panel{display:none;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);overflow:hidden;margin-bottom:14px}
+.result-panel.show{display:block;animation:rp 0.35s cubic-bezier(0.16,1,0.3,1)}
+@keyframes rp{0%{opacity:0;transform:translateY(8px)}100%{opacity:1;transform:translateY(0)}}
+.result-panel-head{display:flex;align-items:center;justify-content:space-between;padding:14px 18px;border-bottom:1px solid var(--border)}
+.result-panel-head .left{display:flex;align-items:center;gap:8px}
+.result-panel-head .left .rp-label{font-size:0.6rem;color:var(--muted);font-family:var(--mono)}
+.result-panel-head .left .rp-agent{font-size:0.68rem;font-weight:600;color:var(--accent)}
+.result-panel-head .right{display:flex;align-items:center;gap:8px}
+.result-panel-head .right .dur{font-size:0.58rem;color:var(--muted);font-family:var(--mono)}
+.status-badge{display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:10px;font-size:0.55rem;font-weight:600}
+.status-badge.success{background:var(--accent-dim);color:var(--accent)}
+.status-badge.error{background:var(--danger-dim);color:var(--danger)}
+.status-badge.running{background:var(--accent-dim);color:var(--accent)}
+.status-badge.running .sp{width:6px;height:6px;border:1.5px solid var(--accent);border-top-color:transparent;border-radius:50%;animation:s 0.6s linear infinite}
+@keyframes s{to{transform:rotate(360deg)}}
+.result-panel-body{padding:14px 18px 18px;max-height:400px;overflow-y:auto}
+.result-panel-body::-webkit-scrollbar{width:4px}
+.result-panel-body::-webkit-scrollbar-track{background:transparent}
+.result-panel-body::-webkit-scrollbar-thumb{background:var(--border);border-radius:2px}
+.result-pre{background:var(--elevated);border:1px solid var(--border);border-radius:8px;padding:14px;font-family:var(--mono);font-size:0.65rem;line-height:1.5;white-space:pre-wrap;color:var(--secondary)}
+.full-audit-results{display:none;flex-direction:column;gap:10px;margin-bottom:14px}
+.full-audit-results.show{display:flex}
+.audit-item{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:12px 16px;display:flex;align-items:center;gap:12px;transition:all var(--ease)}
+.audit-item:hover{border-color:rgba(16,185,129,0.2)}
+.audit-item .ai-icon{width:24px;height:24px;border-radius:6px;display:flex;align-items:center;justify-content:center;font-size:10px;flex-shrink:0;color:#09090b}
+.audit-item .ai-icon.done{background:var(--accent)}
+.audit-item .ai-icon.fail{background:var(--danger)}
+.audit-item .ai-icon.pending{background:var(--elevated);border:1px solid var(--border);color:var(--muted)}
+.audit-item .ai-icon.running{background:var(--accent-dim);color:var(--accent);animation:pu 1s ease-in-out infinite}
+@keyframes pu{0%,100%{opacity:1}50%{opacity:0.4}}
+.audit-item .ai-name{font-size:0.72rem;font-weight:500;color:var(--text);flex:1}
+.audit-item .ai-status{font-size:0.58rem;color:var(--muted);font-family:var(--mono)}
+footer{margin-top:auto;padding:20px 24px;text-align:center;font-size:0.55rem;color:var(--muted);border-top:1px solid var(--border)}
+@media(max-width:768px){.container{padding:28px 14px 20px}nav{margin-bottom:28px}.agent-grid{grid-template-columns:1fr}.action-bar{gap:8px}.btn{padding:8px 14px;font-size:0.68rem}}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:0.01ms!important;animation-iteration-count:1!important;transition-duration:0.01ms!important}}
+</style>
+</head>
+<body>
+<div class="container">
+<nav>
+<div class="nav-left">
+<div class="nav-icon">{ }</div>
+<div class="nav-text">Infrastructure</div>
+</div>
+<div class="nav-links">
+<a href="/">Debugger</a>
+<a href="/v2/">Advanced</a>
+</div>
+</nav>
+<div class="page-header">
+<h1>infrastructure <span>management</span></h1>
+<p>5 specialized agents &middot; system health &middot; security &middot; performance &middot; cost &middot; incident response</p>
+</div>
+<div class="action-bar">
+<button class="btn btn-primary" id="runSelectedBtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 3 19 12 5 21 5 3"/></svg> Run Selected</button>
+<button class="btn btn-secondary" id="fullAuditBtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg> Full Audit</button>
+</div>
+<div class="agent-grid">
+<div class="agent-card selected" data-agent="infrastructure">
+<div class="agent-card-head">
+<div class="agent-card-icon green"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="15" height="15"><rect x="2" y="3" width="20" height="14" rx="2" ry="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg></div>
+<div class="agent-card-info"><div class="name">Infrastructure Analyzer</div><div class="role">System Health &amp; Architecture</div></div>
+</div>
+<div class="agent-card-body">
+<div class="desc">Analyze CPU, memory, disk, network, Docker containers, and running processes for health assessment.</div>
+<div class="tools"><span>psutil</span><span>docker</span><span>network</span></div>
+</div>
+</div>
+<div class="agent-card" data-agent="security">
+<div class="agent-card-head">
+<div class="agent-card-icon red"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="15" height="15"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg></div>
+<div class="agent-card-info"><div class="name">Security Auditor</div><div class="role">Security &amp; Compliance</div></div>
+</div>
+<div class="agent-card-body">
+<div class="desc">Port scanning, SSL certificate validation, log analysis, and compliance checks (PCI DSS, GDPR, HIPAA).</div>
+<div class="tools"><span>ports</span><span>ssl</span><span>logs</span><span>compliance</span></div>
+</div>
+</div>
+<div class="agent-card" data-agent="performance">
+<div class="agent-card-head">
+<div class="agent-card-icon blue"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="15" height="15"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg></div>
+<div class="agent-card-info"><div class="name">Performance Optimizer</div><div class="role">Performance Tuning</div></div>
+</div>
+<div class="agent-card-body">
+<div class="desc">Detect performance bottlenecks, optimize resource usage, and identify quick wins with expected gains.</div>
+<div class="tools"><span>cpu</span><span>memory</span><span>disk</span><span>network</span></div>
+</div>
+</div>
+<div class="agent-card" data-agent="cost">
+<div class="agent-card-head">
+<div class="agent-card-icon amber"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="15" height="15"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg></div>
+<div class="agent-card-info"><div class="name">Cost Manager</div><div class="role">Cost Optimization</div></div>
+</div>
+<div class="agent-card-body">
+<div class="desc">Analyze resource utilization, identify waste, and generate savings recommendations with ROI analysis.</div>
+<div class="tools"><span>compute</span><span>storage</span><span>network</span></div>
+</div>
+</div>
+<div class="agent-card" data-agent="incident">
+<div class="agent-card-head">
+<div class="agent-card-icon red"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="15" height="15"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg></div>
+<div class="agent-card-info"><div class="name">Incident Responder</div><div class="role">Incident Management</div></div>
+</div>
+<div class="agent-card-body">
+<div class="desc">Severity assessment, root cause analysis, immediate mitigation, and postmortem generation.</div>
+<div class="tools"><span>logs</span><span>processes</span><span>network</span></div>
+</div>
+</div>
+</div>
+<div class="full-audit-results" id="auditResults"></div>
+<div class="result-panel" id="resultPanel">
+<div class="result-panel-head">
+<div class="left"><span class="rp-label">// output</span> <span class="rp-agent" id="rpAgent">Infrastructure Analyzer</span></div>
+<div class="right"><span class="dur" id="rpDuration"></span> <span class="status-badge running" id="rpStatus"><span class="sp"></span> Running</span></div>
+</div>
+<div class="result-panel-body"><pre class="result-pre" id="rpOutput">Select an agent and click Run.</pre></div>
+</div>
+<footer>// infrastructure management &middot; 5 specialized agents &middot; openai agents sdk</footer>
+</div>
+<script>
+const agents=document.querySelectorAll('.agent-card'),runBtn=document.getElementById('runSelectedBtn'),auditBtn=document.getElementById('fullAuditBtn'),resultPanel=document.getElementById('resultPanel'),rpOutput=document.getElementById('rpOutput'),rpAgent=document.getElementById('rpAgent'),rpDuration=document.getElementById('rpDuration'),rpStatus=document.getElementById('rpStatus'),auditResults=document.getElementById('auditResults');
+
+let selectedAgent='infrastructure';
+agents.forEach(c=>{c.addEventListener('click',()=>{agents.forEach(a=>a.classList.remove('selected'));c.classList.add('selected');selectedAgent=c.dataset.agent;resultPanel.classList.remove('show')})});
+
+const agentNames={infrastructure:'Infrastructure Analyzer',security:'Security Auditor',performance:'Performance Optimizer',cost:'Cost Manager',incident:'Incident Responder'};
+
+runBtn.addEventListener('click',()=>runAgent(selectedAgent));
+auditBtn.addEventListener('click',runFullAudit);
+
+async function runAgent(agent){
+runBtn.disabled=true;auditBtn.disabled=true;auditResults.classList.remove('show');auditResults.innerHTML='';
+rpAgent.textContent=agentNames[agent]||agent;rpDuration.textContent='';rpStatus.innerHTML='<span class="sp"></span> Running';rpStatus.className='status-badge running';rpOutput.textContent='Running '+agentNames[agent]+'...';resultPanel.classList.add('show');
+const start=performance.now();
+try{
+const r=await fetch('/api/infrastructure/'+agent,{method:'POST'});const d=await r.json();
+const elapsed=((performance.now()-start)/1000).toFixed(1)+'s';
+rpDuration.textContent=elapsed;
+if(d.success){rpOutput.textContent=JSON.stringify(d.result?.output||d.result||d,null,2);rpStatus.textContent='Success';rpStatus.className='status-badge success'}
+else{rpOutput.textContent='Error: '+(d.error||'Unknown error');rpStatus.textContent='Failed';rpStatus.className='status-badge error'}
+}catch(e){rpDuration.textContent=((performance.now()-start)/1000).toFixed(1)+'s';rpOutput.textContent='Error: '+e.message;rpStatus.textContent='Failed';rpStatus.className='status-badge error'}
+finally{runBtn.disabled=false;auditBtn.disabled=false;rpOutput.scrollIntoView({behavior:'smooth',block:'nearest'})}
+}
+
+async function runFullAudit(){
+runBtn.disabled=true;auditBtn.disabled=true;resultPanel.classList.remove('show');
+const agentList=['infrastructure','security','performance','cost','incident'];
+auditResults.innerHTML='';auditResults.classList.add('show');
+agentList.forEach(a=>{const div=document.createElement('div');div.className='audit-item';div.id='ai-'+a;div.innerHTML='<div class="ai-icon pending">•</div><span class="ai-name">'+agentNames[a]+'</span><span class="ai-status">queued</span>';auditResults.appendChild(div)});
+for(const a of agentList){
+const item=document.getElementById('ai-'+a);
+item.querySelector('.ai-icon').className='ai-icon running';item.querySelector('.ai-icon').innerHTML='<div class="sp" style="width:6px;height:6px;border:1.5px solid var(--accent);border-top-color:transparent;border-radius:50%;animation:s 0.6s linear infinite"></div>';item.querySelector('.ai-status').textContent='running...';
+try{
+const r=await fetch('/api/infrastructure/'+a,{method:'POST'});const d=await r.json();
+item.querySelector('.ai-icon').className='ai-icon '+(d.success?'done':'fail');item.querySelector('.ai-icon').innerHTML=d.success?'✓':'✗';item.querySelector('.ai-status').textContent=d.success?'completed':'failed'}
+catch(e){item.querySelector('.ai-icon').className='ai-icon fail';item.querySelector('.ai-icon').innerHTML='✗';item.querySelector('.ai-status').textContent='error'}}
+auditResults.scrollIntoView({behavior:'smooth',block:'nearest'});
+runBtn.disabled=false;auditBtn.disabled=false}
+</script>
+</body>
+</html>

@@ -11,8 +11,10 @@ This script provides a command-line interface to the three-agent debugging syste
 import argparse
 import sys
 import traceback
+import json
 from pathlib import Path
 from src.code_debugger.orchestrator import DebuggingOrchestrator
+from src.code_debugger.v1_agents import _analyze_source_code
 
 
 def main():
@@ -40,6 +42,21 @@ def main():
         help="Direct error message/stack trace"
     )
     parser.add_argument(
+        "--explain",
+        action="store_true",
+        help="Explain the error offline (why it happened + how to fix), works for any language and needs no API key"
+    )
+    parser.add_argument(
+        "--language",
+        type=str,
+        help="Programming language for --explain (auto-detected if omitted)"
+    )
+    parser.add_argument(
+        "--scan-file",
+        type=str,
+        help="Scan a source code file for ALL bugs/errors (no traceback needed)"
+    )
+    parser.add_argument(
         "--run-sample",
         action="store_true",
         help="Run a sample debugging session"
@@ -55,6 +72,12 @@ def main():
         help="Get report for a specific session ID"
     )
     parser.add_argument(
+        "--json",
+        action="store_true",
+        dest="output_json",
+        help="Output results in JSON format"
+    )
+    parser.add_argument(
         "--db-path",
         type=str,
         default="debug_sessions.db",
@@ -64,10 +87,43 @@ def main():
     args = parser.parse_args()
 
     try:
+        if args.explain:
+            from src.code_debugger.error_explainer import explain_error
+            error_trace = args.error_message or ""
+            if args.error_file:
+                with open(args.error_file, 'r') as f:
+                    error_trace = f.read()
+            if not error_trace:
+                print("❌ --explain needs --error-message or --error-file")
+                sys.exit(1)
+            explanation = explain_error(
+                error_trace,
+                failing_file=args.failing_file or "",
+                failing_line=args.failing_line,
+                language=args.language,
+            )
+            if args.output_json:
+                print(json.dumps(explanation.to_dict(), indent=2))
+            else:
+                print(explanation.to_markdown())
+            return
+
         orchestrator = DebuggingOrchestrator(db_path=args.db_path)
 
-        if args.run_sample:
-            # Run a sample debugging session
+        if args.scan_file:
+            file_path = args.scan_file
+            with open(file_path, 'r') as f:
+                code = f.read()
+
+            print(f"🔍 Scanning {file_path} for bugs...")
+            analysis = _analyze_source_code(code)
+
+            if args.output_json:
+                print(json.dumps(analysis, indent=2))
+            else:
+                print(analysis['summary'])
+
+        elif args.run_sample:
             print("🚀 Running sample debugging session...")
             result = orchestrator.run_full_debugging_cycle({
                 'error_trace': '''Traceback (most recent call last):
@@ -79,17 +135,15 @@ IndexError: list index out of range''',
                 'inputs': {'numbers': [1, 2, 3], 'index': 2}
             })
             print("\n📋 Sample Session Report:")
-            print(result['complete_report'])
+            print(result['final_report'])
 
         elif args.list_sessions:
-            # List all sessions
             sessions = orchestrator.list_all_sessions()
             print(f"📁 Found {len(sessions)} debugging sessions:")
             for session in sessions:
                 print(f"  • {session['session_id']} - {session['created_at']} - {session['status']}")
 
         elif args.session_report:
-            # Get report for specific session
             report = orchestrator.get_session_report(args.session_report)
             print(f"📋 Report for session {args.session_report}:")
             print(f"Interactions: {report['interactions_count']}")
@@ -101,7 +155,6 @@ IndexError: list index out of range''',
                 print(f"Status: {bug['status']}")
 
         elif args.error_file or args.error_message:
-            # Run debugging on provided error
             error_trace = args.error_message
             if args.error_file:
                 with open(args.error_file, 'r') as f:
@@ -119,7 +172,7 @@ IndexError: list index out of range''',
             print("🚀 Starting debugging session...")
             result = orchestrator.run_full_debugging_cycle(error_context)
             print("\n📋 Debugging Report:")
-            print(result['complete_report'])
+            print(result['final_report'])
 
         else:
             print("❌ No command specified. Use --help for usage information.")

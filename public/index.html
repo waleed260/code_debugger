@@ -1,0 +1,217 @@
+<!DOCTYPE html>
+<html lang="en" style="color-scheme:dark">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1.0">
+<meta name="theme-color" content="#09090b">
+<title>Code Debugger — AI Debug Agent</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:opsz,wght@14..32,400;14..32,500;14..32,600;14..32,700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+*,*::before,*::after{margin:0;padding:0;box-sizing:border-box}
+:root{--bg:#09090b;--surface:#111113;--elevated:#1a1a1e;--border:#27272a;--text:#fafafa;--secondary:#a1a1aa;--muted:#52525b;--accent:#10b981;--accent-dim:rgba(16,185,129,0.08);--accent-glow:rgba(16,185,129,0.12);--accent-b:rgba(16,185,129,0.06);--danger:#ef4444;--danger-dim:rgba(239,68,68,0.08);--warning:#f59e0b;--font:'Inter',sans-serif;--mono:'JetBrains Mono',monospace;--radius:14px;--sm:8px;--ease:0.2s cubic-bezier(0.16,1,0.3,1)}
+body{font-family:var(--font);background:var(--bg);color:var(--text);padding:0;min-height:100vh;font-size:14px;line-height:1.6;-webkit-font-smoothing:antialiased;display:flex;flex-direction:column;position:relative;overflow-x:hidden}
+body::before{content:'';position:fixed;inset:0;background-image:radial-gradient(ellipse at 50% 0%,rgba(16,185,129,0.03) 0%,transparent 60%),repeating-linear-gradient(0deg,transparent,transparent 40px,rgba(255,255,255,0.008) 40px,rgba(255,255,255,0.008) 41px),repeating-linear-gradient(90deg,transparent,transparent 40px,rgba(255,255,255,0.008) 40px,rgba(255,255,255,0.008) 41px);pointer-events:none;z-index:0}
+::selection{background:var(--accent);color:#09090b}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:6px}
+.container{max-width:720px;margin:0 auto;padding:48px 24px 32px;width:100%;flex:1;position:relative;z-index:1}
+header{display:flex;align-items:center;justify-content:space-between;margin-bottom:40px}
+.header-left{display:flex;align-items:center;gap:12px}
+.logo-icon{width:36px;height:36px;border-radius:10px;background:linear-gradient(135deg,var(--accent),rgba(16,185,129,0.6));display:flex;align-items:center;justify-content:center;font-size:14px;color:#09090b;font-weight:700;font-family:var(--mono);position:relative}
+.logo-icon::after{content:'';position:absolute;inset:-2px;border-radius:12px;background:linear-gradient(135deg,var(--accent),transparent);opacity:0.25;z-index:-1}
+.logo-text{font-size:1.05rem;font-weight:600;letter-spacing:-0.02em}
+.header-right{display:flex;align-items:center;gap:10px}
+.header-right a{padding:7px 14px;border:1px solid var(--border);border-radius:8px;font-size:0.65rem;color:var(--muted);text-decoration:none;transition:all var(--ease);font-weight:500;letter-spacing:0.02em;font-family:var(--font)}
+.header-right a:hover{color:var(--accent);border-color:var(--accent);background:var(--accent-b)}
+.input-shell{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);position:relative;transition:border-color 0.3s ease,box-shadow 0.3s ease}
+.input-shell:focus-within{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent-dim),0 0 30px var(--accent-glow)}
+.input-shell .prompt{display:flex;align-items:center;gap:8px;padding:14px 16px 0;font-size:0.6rem;color:var(--muted);font-family:var(--mono);letter-spacing:0.04em}
+.input-shell .prompt .caret{color:var(--accent);font-weight:600}
+textarea{width:100%;background:transparent;border:none;padding:12px 16px 10px;font-family:var(--mono);font-size:0.82rem;color:var(--text);resize:vertical;min-height:80px;max-height:320px;line-height:1.6}
+textarea:focus{outline:none}
+textarea::placeholder{color:var(--muted)}
+.input-footer{display:flex;align-items:center;justify-content:space-between;padding:4px 16px 10px}
+.input-footer .hint{font-size:0.58rem;color:var(--muted);font-family:var(--mono);letter-spacing:0.02em}
+.input-footer .hint kbd{display:inline-flex;padding:1px 5px;background:var(--elevated);border:1px solid var(--border);border-radius:3px;font-family:var(--mono);font-size:0.55rem;color:var(--secondary);margin:0 2px}
+.send-btn{width:32px;height:32px;border-radius:8px;border:none;background:var(--accent);color:#09090b;cursor:pointer;display:flex;align-items:center;justify-content:center;transition:all var(--ease);position:relative}
+.send-btn:hover{box-shadow:0 0 20px var(--accent-glow);transform:translateY(-1px)}
+.send-btn:active{transform:translateY(0)}
+.send-btn:disabled{opacity:0.2;cursor:default;transform:none;box-shadow:none}
+.send-btn svg{width:15px;height:15px}
+.options-panel{margin-top:12px;display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.opt-group{display:flex;align-items:center;gap:6px;padding:5px 10px;background:var(--surface);border:1px solid var(--border);border-radius:8px;transition:border-color var(--ease)}
+.opt-group:focus-within{border-color:var(--accent)}
+.opt-group label{font-size:0.58rem;color:var(--muted);font-family:var(--mono);text-transform:uppercase;letter-spacing:0.06em}
+.opt-group input{width:70px;background:var(--elevated);border:1px solid var(--border);border-radius:4px;padding:4px 8px;font-family:var(--mono);font-size:0.68rem;color:var(--text)}
+.opt-group input:focus{outline:none;border-color:var(--accent)}
+.pipeline{display:none;margin-top:16px;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:16px 20px}
+.pipeline.show{display:block}
+.pipeline-label{font-size:0.55rem;text-transform:uppercase;letter-spacing:0.08em;color:var(--muted);margin-bottom:12px;font-weight:500}
+.pipeline-steps{display:flex;gap:4px;flex-wrap:wrap}
+.pstep{display:flex;align-items:center;gap:6px;padding:5px 10px;border-radius:6px;font-size:0.62rem;font-family:var(--mono);color:var(--muted);border:1px solid var(--border);background:var(--elevated);opacity:0.4;transition:all 0.3s ease}
+.pstep.active{opacity:1;border-color:var(--accent);background:var(--accent-dim);color:var(--accent)}
+.pstep.done{opacity:1;border-color:var(--accent);background:var(--accent-b);color:var(--secondary)}
+.pstep .dot{width:5px;height:5px;border-radius:50%;background:currentColor;flex-shrink:0}
+.pstep .pulse{width:5px;height:5px;border-radius:50%;background:var(--accent);animation:pl 1.2s ease-in-out infinite;flex-shrink:0}
+@keyframes pl{0%,100%{opacity:1;transform:scale(1)}50%{opacity:0.3;transform:scale(0.6)}}
+.result-card{display:none;margin-top:16px;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);overflow:hidden}
+.result-card.show{display:block;animation:rs 0.35s cubic-bezier(0.16,1,0.3,1)}
+@keyframes rs{0%{opacity:0;transform:translateY(8px)}100%{opacity:1;transform:translateY(0)}}
+.result-header{display:flex;align-items:center;justify-content:space-between;padding:14px 20px;border-bottom:1px solid var(--border)}
+.result-header .left{display:flex;align-items:center;gap:10px}
+.result-header .left span{font-size:0.6rem;color:var(--muted);font-family:var(--mono)}
+.result-header .right{display:flex;align-items:center;gap:8px}
+.pill{display:inline-flex;align-items:center;gap:4px;padding:3px 12px;border-radius:20px;font-size:0.6rem;font-weight:600;letter-spacing:0.04em}
+.pill svg{width:10px;height:10px}
+.pill.pass{background:var(--accent-dim);color:var(--accent);border:1px solid rgba(16,185,129,0.25)}
+.pill.fail{background:var(--danger-dim);color:var(--danger);border:1px solid rgba(239,68,68,0.25)}
+.pill.running{background:var(--accent-dim);color:var(--accent);border:1px solid rgba(16,185,129,0.25)}
+.pill.running .sp{width:8px;height:8px;border:1.5px solid var(--accent);border-top-color:transparent;border-radius:50%;animation:s 0.6s linear infinite}
+@keyframes s{to{transform:rotate(360deg)}}
+.result-body{padding:16px 20px 20px}
+.result-pre{background:var(--elevated);border:1px solid var(--border);border-radius:8px;padding:16px;font-family:var(--mono);font-size:0.68rem;line-height:1.6;white-space:pre-wrap;max-height:420px;overflow-y:auto;color:var(--secondary)}
+.result-pre::-webkit-scrollbar{width:4px}
+.result-pre::-webkit-scrollbar-track{background:transparent}
+.result-pre::-webkit-scrollbar-thumb{background:var(--border);border-radius:2px}
+.result-pre::-webkit-scrollbar-thumb:hover{background:var(--muted)}
+.result-meta{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+.result-meta span{display:inline-flex;align-items:center;gap:4px;padding:3px 10px;background:var(--elevated);border:1px solid var(--border);border-radius:6px;font-size:0.58rem;color:var(--muted);font-family:var(--mono)}
+.result-meta span i{font-style:normal;color:var(--secondary);font-weight:500}
+.error-box{display:none;margin-top:12px;align-items:flex-start;gap:8px;padding:10px 14px;background:var(--danger-dim);border:1px solid rgba(239,68,68,0.2);border-radius:8px;font-size:0.68rem;color:var(--danger);font-family:var(--mono);line-height:1.5}
+.error-box.show{display:flex}
+.error-box svg{width:14px;height:14px;flex-shrink:0;margin-top:1px}
+.agents-strip{display:flex;align-items:center;gap:6px;margin-top:16px;padding:10px 14px;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);flex-wrap:wrap}
+.agents-strip .as-label{font-size:0.55rem;color:var(--muted);text-transform:uppercase;letter-spacing:0.06em;margin-right:4px}
+.agents-strip .atag{font-size:0.55rem;padding:2px 8px;background:var(--elevated);border:1px solid var(--border);border-radius:4px;color:var(--muted);font-family:var(--mono);transition:all var(--ease)}
+.agents-strip .atag.active{border-color:var(--accent);color:var(--accent);background:var(--accent-dim)}
+footer{margin-top:auto;padding:20px 24px;text-align:center;font-size:0.55rem;color:var(--muted);border-top:1px solid var(--border);position:relative;z-index:1}
+.loading-overlay{display:none;position:fixed;inset:0;background:rgba(9,9,11,0.92);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);z-index:100;align-items:center;justify-content:center;flex-direction:column;gap:24px}
+.loading-overlay.show{display:flex;animation:lo 0.25s ease}
+@keyframes lo{0%{opacity:0}100%{opacity:1}}
+.loading-content{text-align:center}
+.loading-ring{width:40px;height:40px;margin:0 auto 16px;border:2.5px solid var(--border);border-top-color:var(--accent);border-radius:50%;animation:lr 0.8s cubic-bezier(0.4,0,0.2,1) infinite}
+@keyframes lr{to{transform:rotate(360deg)}}
+.loading-title{font-size:0.85rem;color:var(--text);font-weight:500;margin-bottom:4px}
+.loading-agent{font-size:0.62rem;color:var(--muted);font-family:var(--mono);transition:all 0.3s ease}
+.loading-agent .highlight{color:var(--accent)}
+.loading-bar-track{width:240px;height:3px;background:var(--elevated);border-radius:2px;margin:8px auto 0;overflow:hidden}
+.loading-bar-fill{height:100%;background:var(--accent);border-radius:2px;width:0%;transition:width 0.5s ease}
+@media(max-width:640px){.container{padding:24px 14px 20px}header{margin-bottom:28px}.logo-text{font-size:0.9rem}.opt-group input{width:60px}.result-header{flex-direction:column;align-items:flex-start;gap:8px}.result-meta span{font-size:0.55rem}.agents-strip{gap:4px}}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:0.01ms!important;animation-iteration-count:1!important;transition-duration:0.01ms!important}}
+</style>
+</head>
+<body>
+<div class="container">
+<header>
+<div class="header-left">
+<div class="logo-icon">{/}</div>
+<div class="logo-text">Code Debugger</div>
+</div>
+<div class="header-right">
+<a href="/v2/">Advanced</a>
+<a href="/infrastructure">Infrastructure</a>
+</div>
+</header>
+<div class="input-shell">
+<div class="prompt"><span class="caret">$</span> <span>debug —error-trace <span style="color:var(--muted)">&lt;paste below&gt;</span></span></div>
+<textarea id="input" rows="3" placeholder="Paste stack trace here..." autocomplete="off" spellcheck="false"></textarea>
+<div class="input-footer">
+<span class="hint"><kbd>Ctrl</kbd> + <kbd>Enter</kbd> to debug</span>
+<button class="send-btn" id="sendBtn" aria-label="Debug">
+<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09z"/><path d="M12 15l-3-3a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 7.5-6 11a22.35 22.35 0 0 1-4 2z"/><path d="M9 12H4s.55-3.03 2-4c1.62-1.08 5 0 5 0"/><path d="M12 15v5s3.03-.55 4-2c1.08-1.62 0-5 0-5"/></svg>
+</button>
+</div>
+</div>
+<div class="options-panel">
+<div class="opt-group"><label for="ff">file</label><input id="ff" type="text" placeholder="app.py" spellcheck="false"></div>
+<div class="opt-group"><label for="fl">line</label><input id="fl" type="number" placeholder="42"></div>
+</div>
+<div class="pipeline" id="pipeline">
+<div class="pipeline-label">// execution pipeline</div>
+<div class="pipeline-steps" id="psteps">
+<div class="pstep" data-step="trace"><span class="dot"></span> Trace</div>
+<div class="pstep" data-step="deps"><span class="dot"></span> Deps</div>
+<div class="pstep" data-step="runtime"><span class="dot"></span> Runtime</div>
+<div class="pstep" data-step="dataflow"><span class="dot"></span> DataFlow</div>
+<div class="pstep" data-step="fix"><span class="dot"></span> Fix</div>
+<div class="pstep" data-step="validate"><span class="dot"></span> Validate</div>
+<div class="pstep" data-step="regression"><span class="dot"></span> Regression</div>
+<div class="pstep" data-step="security"><span class="dot"></span> Security</div>
+<div class="pstep" data-step="perf"><span class="dot"></span> Perf</div>
+<div class="pstep" data-step="refactor"><span class="dot"></span> Refactor</div>
+</div>
+</div>
+<div class="error-box" id="errorBox"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg><span id="errorText"></span></div>
+<div class="result-card" id="resultCard">
+<div class="result-header">
+<div class="left"><span>// report</span></div>
+<div class="right"><span class="pill running" id="statusPill"><span class="sp"></span> Analyzing</span></div>
+</div>
+<div class="result-body">
+<pre class="result-pre" id="resultPre"></pre>
+<div class="result-meta" id="resultMeta"></div>
+</div>
+</div>
+<div class="agents-strip"><span class="as-label">agents</span><span class="atag">trace</span><span class="atag">deps</span><span class="atag">runtime</span><span class="atag">dataflow</span><span class="atag">fix</span><span class="atag">validate</span><span class="atag">regression</span><span class="atag">security</span><span class="atag">perf</span><span class="atag">refactor</span></div>
+</div>
+<footer>code debugger &middot; multi-agent debugging system</footer>
+<div class="loading-overlay" id="loadingOverlay">
+<div class="loading-content">
+<div class="loading-ring"></div>
+<div class="loading-title">Debugging</div>
+<div class="loading-agent" id="loadingAgent">Running <span class="highlight">StackTraceAgent</span></div>
+<div class="loading-bar-track"><div class="loading-bar-fill" id="loadingBarFill"></div></div>
+</div>
+</div>
+<script>
+const input=document.getElementById('input'),sendBtn=document.getElementById('sendBtn'),ff=document.getElementById('ff'),fl=document.getElementById('fl'),errorBox=document.getElementById('errorBox'),errorText=document.getElementById('errorText'),resultCard=document.getElementById('resultCard'),resultPre=document.getElementById('resultPre'),resultMeta=document.getElementById('resultMeta'),statusPill=document.getElementById('statusPill'),pipeline=document.getElementById('pipeline'),psteps=document.querySelectorAll('.pstep'),loadingOverlay=document.getElementById('loadingOverlay'),loadingAgent=document.getElementById('loadingAgent'),loadingBarFill=document.getElementById('loadingBarFill');
+
+function autoResize(){input.style.height='auto';input.style.height=Math.min(input.scrollHeight,320)+'px'}
+input.addEventListener('input',autoResize);
+sendBtn.addEventListener('click',debug);
+input.addEventListener('keydown',e=>{if(e.key==='Enter'&&(e.metaKey||e.ctrlKey)){e.preventDefault();debug()}});
+
+const agents=['StackTraceAgent','DependencyAgent','RuntimeAgent','DataFlowAgent','FixGenerationAgent','ValidationAgent','RegressionAgent','SecurityImpactAgent','PerformanceImpactAgent','RefactorAgent'];
+const stepMap={StackTraceAgent:'trace',DependencyAgent:'deps',RuntimeAgent:'runtime',DataFlowAgent:'dataflow',FixGenerationAgent:'fix',ValidationAgent:'validate',RegressionAgent:'regression',SecurityImpactAgent:'security',PerformanceImpactAgent:'perf',RefactorAgent:'refactor'};
+
+function setStepState(step,state){psteps.forEach(p=>{if(p.dataset.step===step){p.classList.remove('active','done');if(state==='active')p.classList.add('active');if(state==='done')p.classList.add('done')}})}
+
+function resetSteps(){psteps.forEach(p=>{p.classList.remove('active','done')})}
+
+async function debug(){
+const text=input.value.trim();if(!text)return;
+sendBtn.disabled=true;errorBox.classList.remove('show');resultCard.classList.remove('show');resultPre.textContent='';resultMeta.textContent='';resetSteps();
+const steps=['trace','deps','runtime','dataflow','fix','validate','regression','security','perf','refactor'];
+let currentStep=0;
+function advanceStep(){if(currentStep<steps.length){setStepState(steps[currentStep],'done');currentStep++;if(currentStep<steps.length){setStepState(steps[currentStep],'active')}}}
+loadingOverlay.classList.add('show');pipeline.classList.add('show');setStepState(steps[0],'active');
+loadingBarFill.style.width='0%';loadingAgent.innerHTML='Running <span class="highlight">StackTraceAgent</span>';
+
+try{
+const r=await fetch('/debug',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({
+error_trace:text,failing_file:ff.value.trim()||'unknown',failing_line:fl.value?parseInt(fl.value):null})});
+const d=await r.json();
+loadingBarFill.style.width='100%';
+if(d.success){
+statusPill.className='pill '+(d.validation_passed?'pass':'fail');
+statusPill.innerHTML=(d.validation_passed
+?'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg> PASS'
+:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg> FAIL');
+resultPre.textContent=d.final_report||'No report generated.';
+const meta=[];
+if(d.confidence_score!==undefined)meta.push('<span>confidence <i>'+(d.confidence_score*100).toFixed(0)+'%</i></span>');
+if(d.agent_timeline)meta.push('<span>agents <i>'+d.agent_timeline.length+'</i></span>');
+if(d.repair_iterations!==undefined)meta.push('<span>iterations <i>'+d.repair_iterations+'</i></span>');
+if(d.session_id)meta.push('<span>session <i>'+d.session_id.slice(0,8)+'</i></span>');
+resultMeta.innerHTML=meta.join('');
+resultCard.classList.add('show');resultCard.scrollIntoView({behavior:'smooth',block:'nearest'});
+while(currentStep<steps.length){setStepState(steps[currentStep],'done');currentStep++}
+}else{
+errorText.textContent=d.error||'Debugging failed';errorBox.classList.add('show')}
+}catch(e){errorText.textContent='Connection error — server may be offline';errorBox.classList.add('show')}
+finally{loadingOverlay.classList.remove('show');sendBtn.disabled=false;input.focus()}
+}
+</script>
+</body>
+</html>
