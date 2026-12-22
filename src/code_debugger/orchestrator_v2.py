@@ -100,6 +100,7 @@ class DebuggingOrchestratorV2:
 
     async def run_full_debugging_cycle(self, error_context: Dict[str, Any]) -> Dict[str, Any]:
         session_id = str(uuid.uuid4())
+        final_result: Optional[Dict[str, Any]] = None
         error_trace = error_context.get("error_trace", "")
         failing_file = error_context.get("failing_file", "")
         codebase_path = error_context.get("codebase_path", ".")
@@ -248,6 +249,10 @@ class DebuggingOrchestratorV2:
         best_confidence = 0.0
         best_val_result = None
         iteration_history = []
+        fix_result = None
+        test_result = None
+        sec_result = None
+        reg_result = None
 
         for iteration in range(1, self.config.max_repair_iterations + 1):
             fix_prompt = f"Iteration {iteration}. Generate fix:\n\n{current_context}"
@@ -255,6 +260,7 @@ class DebuggingOrchestratorV2:
                 fix_prompt += f"\n\nPrevious fix issues to address: {best_val_result.output if best_val_result else 'N/A'}"
             fix_result = await self._run_agent_with_timing(FixGenerationAgent, fix_prompt)
 
+            test_passed = True
             if self.config.test_on_fix:
                 test_prompt = f"Generate tests for:\n\n{fix_result.output}"
                 test_result = await self._run_agent_with_timing(ValidationAgent, test_prompt)
@@ -272,16 +278,18 @@ class DebuggingOrchestratorV2:
                 "iteration": iteration,
                 "fix": fix_result.output,
                 "confidence": confidence,
-                "test_passed": test_passed if self.config.test_on_fix else True,
+                "test_passed": test_passed,
             }
             iteration_history.append(iteration_result)
 
-            if confidence > best_confidence and (test_passed if self.config.test_on_fix else True):
+            if confidence > best_confidence and test_passed:
                 best_fix = fix_result.output
                 best_confidence = confidence
-                best_val_result = sec_result
+                best_val_result = test_result if self.config.test_on_fix else AgentResult(
+                    "ValidationAgent", "No validation performed", 0
+                )
 
-            if confidence >= self.config.confidence_threshold and (test_passed if self.config.test_on_fix else True):
+            if confidence >= self.config.confidence_threshold and test_passed:
                 break
 
             current_context = (
@@ -290,13 +298,14 @@ class DebuggingOrchestratorV2:
                 f"Previous attempt:\n{fix_result.output[:500]}..."
             )
 
+        fallback_fix = fix_result.output if fix_result else "No fix generated"
         return {
-            "fix": self._create_agent_result("FixGenerationAgent", best_fix or fix_result.output),
+            "fix": self._create_agent_result("FixGenerationAgent", best_fix or fallback_fix),
             "validation": best_val_result or AgentResult("ValidationAgent", "No validation performed", 0),
             "security": sec_result,
             "regression": reg_result,
             "repair_iterations": len(iteration_history),
-            "final_fix": best_fix or fix_result.output,
+            "final_fix": best_fix or fallback_fix,
             "iteration_history": iteration_history,
             "best_confidence": best_confidence,
         }
@@ -431,6 +440,9 @@ class DebuggingOrchestratorV2:
                 duration_ms=duration,
                 success=False,
             )
+
+    def _create_agent_result(self, agent_name: str, output: str, duration_ms: float = 0.0) -> AgentResult:
+        return AgentResult(agent_name=agent_name, output=output, duration_ms=duration_ms)
 
     def _estimate_confidence(self, fix_text: str, original_error: str) -> float:
         score = 0.5

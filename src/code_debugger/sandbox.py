@@ -8,6 +8,7 @@ resource limits, filesystem isolation, and network restrictions.
 
 import os
 import json
+import sys
 import tempfile
 import subprocess
 import shutil
@@ -171,7 +172,7 @@ class ExecutionSandbox:
         if test_command:
             return ["bash", "-c", test_command]
         commands = {
-            Language.PYTHON: ["python", file_path],
+            Language.PYTHON: [sys.executable, file_path],
             Language.JAVASCRIPT: ["node", file_path],
             Language.TYPESCRIPT: ["npx", "ts-node", file_path],
             Language.GO: ["go", "run", file_path],
@@ -182,11 +183,11 @@ class ExecutionSandbox:
             Language.PHP: ["php", file_path],
             Language.CSHARP: ["sh", "-c", f"dotnet run --project {Path(file_path).parent}"],
         }
-        return commands.get(language, ["python", file_path])
+        return commands.get(language, [sys.executable, file_path])
 
     def _get_test_command(self, language: Language, file_path: str) -> str:
         test_commands = {
-            Language.PYTHON: f"python -m pytest {file_path} -v --tb=short 2>&1 || python -m unittest {file_path} -v 2>&1",
+            Language.PYTHON: f"{sys.executable} -m pytest {file_path} -v --tb=short 2>&1 || {sys.executable} -m unittest {file_path} -v 2>&1",
             Language.JAVASCRIPT: f"npx jest {file_path} --verbose 2>&1 || npx mocha {file_path} 2>&1",
             Language.GO: f"go test -v ./... 2>&1",
             Language.RUST: "cargo test --verbose 2>&1",
@@ -195,7 +196,7 @@ class ExecutionSandbox:
             Language.PHP: f"phpunit {file_path} 2>&1",
             Language.CSHARP: f"dotnet test --verbosity normal 2>&1",
         }
-        return test_commands.get(language, f"python {file_path} 2>&1")
+        return test_commands.get(language, f"{sys.executable} {file_path} 2>&1")
 
     def execute(self, code: str, language: Language = None, files: List[SandboxFile] = None,
                 timeout: int = None, test_command: str = None) -> ExecutionResult:
@@ -357,8 +358,8 @@ class ExecutionSandbox:
 
     def _docker_available(self) -> bool:
         try:
-            subprocess.run(["docker", "info"], capture_output=True, timeout=5)
-            return True
+            proc = subprocess.run(["docker", "info"], capture_output=True, timeout=5)
+            return proc.returncode == 0
         except (subprocess.SubprocessError, FileNotFoundError):
             return False
 

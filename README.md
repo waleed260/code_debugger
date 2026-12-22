@@ -1011,7 +1011,7 @@ All Phase 1 and Phase 2 items from **[PRD.md](PRD.md)** are now **implemented**:
 
 ### Known Issues
 
-1. **API key in .env is NOT gitignored** — The `.env` file containing `OPENROUTER_API_KEY` is not listed in `.gitignore`, creating a security risk of committing secrets.
+1. **API key must stay in .env** — `.env` is gitignored and must never be committed. Keep `OPENROUTER_API_KEY` only in `.env`.
 
 2. **No authentication/authorization** — The Flask/FastAPI APIs have no auth middleware, making them publicly accessible if deployed.
 
