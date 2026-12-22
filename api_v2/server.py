@@ -23,6 +23,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 from code_debugger import DebuggingOrchestratorV2, DebugSessionConfig
 from code_debugger.observability import ObservabilityTracker
 from code_debugger.sandbox import ExecutionSandbox, Language
+from code_debugger.error_explainer import explain_error, supported_languages
 
 
 app = FastAPI(
@@ -82,6 +83,15 @@ class DebugResponse(BaseModel):
     diff: Optional[str] = None
     root_cause: Optional[str] = None
     fix_proposal: Optional[str] = None
+    explanation: Optional[Dict[str, Any]] = None
+
+
+class ExplainRequest(BaseModel):
+    error_trace: str = Field(..., description="Error output or stack trace (any language)")
+    failing_file: str = Field("", description="Path to the failing file (optional)")
+    failing_line: Optional[int] = Field(None, description="Line number of the error (optional)")
+    language: Optional[str] = Field(None, description="Language (auto-detected if omitted)")
+    code_context: str = Field("", description="Code lines around the error (optional)")
 
 
 class IncidentRequest(BaseModel):
@@ -125,7 +135,30 @@ async def debug(req: DebugRequest):
         diff=result.get("diff"),
         root_cause=result.get("root_cause"),
         fix_proposal=result.get("fix_proposal"),
+        explanation=result.get("explanation"),
     )
+
+
+@router.post("/explain")
+async def explain(req: ExplainRequest):
+    """Explain any error in any language (offline, no LLM call)."""
+    explanation = explain_error(
+        req.error_trace,
+        failing_file=req.failing_file,
+        failing_line=req.failing_line,
+        language=req.language,
+        code_context=req.code_context,
+    )
+    return {
+        **explanation.to_dict(),
+        "markdown": explanation.to_markdown(),
+        "supported_languages": supported_languages(),
+    }
+
+
+@router.get("/languages")
+async def list_languages():
+    return {"languages": supported_languages()}
 
 
 @router.get("/metrics")
@@ -213,6 +246,7 @@ async def websocket_debug(websocket: WebSocket):
             "repair_iterations": result.get("repair_iterations", 0),
             "final_report": result.get("final_report", ""),
             "diff": result.get("diff", ""),
+            "explanation": result.get("explanation"),
         })
     except WebSocketDisconnect:
         pass

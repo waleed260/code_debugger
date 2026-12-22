@@ -38,6 +38,14 @@ from .code_intelligence import ASTAnalyzer
 from .rag import DebugRAG
 from .test_generator import TestGenerator, TestSuite, GeneratedTest
 from .observability import ObservabilityTracker, ObservabilityReport
+from .error_explainer import (
+    ErrorExplanation,
+    explain_error,
+    explain_error_markdown,
+    detect_language,
+    parse_error,
+    supported_languages,
+)
 
 # V2 agent package
 from .agents import (
@@ -110,6 +118,12 @@ __all__ = [
     'GeneratedTest',
     'ObservabilityTracker',
     'ObservabilityReport',
+    'ErrorExplanation',
+    'explain_error',
+    'explain_error_markdown',
+    'detect_language',
+    'parse_error',
+    'supported_languages',
 ]
 
 __version__ = '2.0.0'

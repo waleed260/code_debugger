@@ -33,6 +33,7 @@ from .patch_engine import PatchEngine, FilePatch, PatchSet
 from .rag import DebugRAG
 from .test_generator import TestGenerator, TestSuite
 from .observability import ObservabilityTracker
+from .error_explainer import explain_error
 from .session_manager import SessionManager
 from .tools import (
     list_directory_structure, read_code_file,
@@ -110,6 +111,12 @@ class DebuggingOrchestratorV2:
             self.observability.start_session(session_id)
 
         try:
+            quick_explanation = explain_error(
+                error_trace,
+                failing_file=failing_file,
+                failing_line=error_context.get("failing_line"),
+                language=error_context.get("language"),
+            )
             stage_1_result = await self._stage_1_fast_enrichment(error_context)
             stage_2_result = await self._stage_2_multi_agent_analysis(error_trace, failing_file, codebase_path, language, stage_1_result)
             stage_3_result = await self._stage_3_execution_validation(stage_2_result, language, session_id)
@@ -118,7 +125,8 @@ class DebuggingOrchestratorV2:
             )
 
             final_result = self._build_final_result(
-                session_id, stage_2_result, stage_3_result, stage_4_result, language
+                session_id, stage_2_result, stage_3_result, stage_4_result, language,
+                quick_explanation,
             )
 
             self._persist_session(session_id, error_context, final_result)
@@ -312,7 +320,7 @@ class DebuggingOrchestratorV2:
 
     def _build_final_result(self, session_id: str, analysis: Dict[str, Any],
                              validation: Dict[str, Any], repair: Dict[str, Any],
-                             language: str) -> Dict[str, Any]:
+                             language: str, quick_explanation=None) -> Dict[str, Any]:
         fix_output = repair.get("final_fix", "")
         val_passed = repair.get("validation")
         val_passed_str = val_passed.output if val_passed else "PASS"
@@ -328,6 +336,15 @@ class DebuggingOrchestratorV2:
             f"Language: {language}",
             f"Repair Iterations: {repair.get('repair_iterations', 1)}",
             "",
+        ]
+        if quick_explanation is not None:
+            report_parts.extend([
+                quick_explanation.to_markdown(),
+                "",
+                "---",
+                "",
+            ])
+        report_parts += [
             "### Root Cause Analysis",
             analysis.get("all_analyses", "No analysis available"),
             "",
@@ -373,32 +390,49 @@ class DebuggingOrchestratorV2:
             "rag_context": analysis.get("enrichment", {}).get("rag_context"),
             "final_report": final_report,
             "session_history": self.session_history,
+            "explanation": quick_explanation.to_dict() if quick_explanation is not None else None,
+            "explanation_markdown": quick_explanation.to_markdown() if quick_explanation is not None else None,
         }
 
     def _fallback_to_fast_debugger(self, error_context: Dict[str, Any],
                                     session_id: str, error_msg: str) -> Dict[str, Any]:
-        from .v1_agents import run_fast_debug
-        from openai import OpenAI
+        """
+        Offline explanation fallback — no LLM or API key needed.
+        Works for any language and any error trace.
+        """
         try:
-            client = OpenAI()
-            fast_result = run_fast_debug(client, error_context)
+            explanation = explain_error(
+                error_context.get("error_trace", ""),
+                failing_file=error_context.get("failing_file", "") or "",
+                failing_line=error_context.get("failing_line"),
+                language=error_context.get("language"),
+            )
+            md = explanation.to_markdown()
+            report = (
+                "## Fallback (Offline Error Explanation)\n\n"
+                f"AI pipeline was unavailable: {error_msg}\n\n"
+                "---\n\n"
+                f"{md}"
+            )
             return {
                 "session_id": session_id,
                 "success": True,
-                "validation_passed": fast_result["validation"] == "PASS",
-                "final_report": f"## Fallback (AI Pipeline Unavailable)\n\n{error_msg}\n\n---\n\n{fast_result['final_output']}",
-                "agent_timeline": [{"agent": "FastDebugger", "duration_ms": 0}],
+                "validation_passed": False,
+                "final_report": report,
+                "agent_timeline": [{"agent": "ErrorExplainer", "duration_ms": 0}],
                 "confidence_score": 0.3,
                 "repair_iterations": 0,
-                "root_cause": fast_result["final_output"],
-                "fix_proposal": fast_result["final_output"],
+                "root_cause": explanation.why,
+                "fix_proposal": explanation.fix,
                 "diff": "",
                 "test_results": "",
                 "validation_report": "",
                 "security_report": "",
                 "regression_report": "",
                 "rag_context": None,
-                "session_history": [fast_result],
+                "session_history": [],
+                "explanation": explanation.to_dict(),
+                "explanation_markdown": md,
             }
         except Exception:
             return {
@@ -418,6 +452,8 @@ class DebuggingOrchestratorV2:
                 "regression_report": None,
                 "rag_context": None,
                 "session_history": [],
+                "explanation": None,
+                "explanation_markdown": None,
             }
 
     async def _run_agent_with_timing(self, agent, prompt: str) -> AgentResult:

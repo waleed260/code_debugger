@@ -42,6 +42,16 @@ def main():
         help="Direct error message/stack trace"
     )
     parser.add_argument(
+        "--explain",
+        action="store_true",
+        help="Explain the error offline (why it happened + how to fix), works for any language and needs no API key"
+    )
+    parser.add_argument(
+        "--language",
+        type=str,
+        help="Programming language for --explain (auto-detected if omitted)"
+    )
+    parser.add_argument(
         "--scan-file",
         type=str,
         help="Scan a source code file for ALL bugs/errors (no traceback needed)"
@@ -77,6 +87,27 @@ def main():
     args = parser.parse_args()
 
     try:
+        if args.explain:
+            from src.code_debugger.error_explainer import explain_error
+            error_trace = args.error_message or ""
+            if args.error_file:
+                with open(args.error_file, 'r') as f:
+                    error_trace = f.read()
+            if not error_trace:
+                print("❌ --explain needs --error-message or --error-file")
+                sys.exit(1)
+            explanation = explain_error(
+                error_trace,
+                failing_file=args.failing_file or "",
+                failing_line=args.failing_line,
+                language=args.language,
+            )
+            if args.output_json:
+                print(json.dumps(explanation.to_dict(), indent=2))
+            else:
+                print(explanation.to_markdown())
+            return
+
         orchestrator = DebuggingOrchestrator(db_path=args.db_path)
 
         if args.scan_file:

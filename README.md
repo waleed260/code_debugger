@@ -460,6 +460,8 @@ uv run uvicorn api_v2.server:app --host 0.0.0.0 --port 8000 --reload
 | `/v2/` | GET | V2 Web UI (Vercel alias) |
 | `/v2/health` | GET | Health check with timestamp |
 | `/v2/debug` | POST | Run full V2 debugging pipeline |
+| `/v2/explain` | POST | Explain any error in any language (offline, no LLM needed) |
+| `/v2/languages` | GET | List supported languages |
 | `/v2/metrics` | GET | Observability report |
 | `/v2/agents` | GET | List all agents with roles |
 | `/ws/debug` | WebSocket | Streaming debug with real-time agent progress |
@@ -473,6 +475,41 @@ uv run uvicorn api_v2.server:app --host 0.0.0.0 --port 8000 --reload
 - `{"type": "agents", "agents": [...]}` — list of running agents
 - `{"type": "result", ...}` — final debugging result
 - `{"type": "error", "message": "..."}` — error messages
+
+---
+
+## Multi-Language Error Explainer
+
+Module: `src/code_debugger/error_explainer.py`
+
+Explains errors from **any source file and any language** offline (no LLM, no API key). For every error it reports:
+
+- **Language** (auto-detected from the trace or file extension, or given explicitly)
+- **Error type and message** (parsed from the trace format)
+- **Location** — `file:line:column`
+- **Code snippet** — the failing line with 2 lines of context, when the file exists locally
+- **Why it happened** — plain-language cause
+- **What to do to fix it** — steps and a code example for that language
+- **How to prevent it** — one practice to avoid it again
+
+**Supported languages:** Python, JavaScript/TypeScript, Java/Kotlin, Go, Rust, C/C++, C#, PHP, Ruby, SQL, Bash/shell, CSS. The rules cover the most common errors per language, plus message-keyword rules shared across languages. Unknown error types still get a 5-step debugging explanation instead of failing.
+
+The explainer runs in three places:
+
+1. **Inside every V2 pipeline result** — a deterministic `## Error Explanation` block is added to the report (fields `explanation` and `explanation_markdown`).
+2. **As the offline fallback** — when the AI pipeline fails (missing key, network error), the user still gets a full explanation for any language.
+3. **Directly** — via `POST /v2/explain`, `POST /api/explain`, or `python code_debugger_cli.py --explain`.
+
+```bash
+python code_debugger_cli.py --explain --error-file error.txt --failing-file app.js
+python code_debugger_cli.py --explain --error-message "panic: runtime error: index out of range [2] with length 2" --failing-file main.go --json
+```
+
+```bash
+curl -X POST http://localhost:8000/v2/explain \
+  -H "Content-Type: application/json" \
+  -d '{"error_trace": "TypeError: Cannot read properties of undefined (reading \"name\")", "failing_file": "user.js"}'
+```
 
 ---
 
@@ -607,6 +644,8 @@ File: `code_debugger_cli.py`
 | `--failing-file PATH` | Specify failing file path |
 | `--failing-line N` | Specify failing line number |
 | `--error-message STR` | Direct error trace string |
+| `--explain` | Explain the error offline (why + fix), any language, no API key needed |
+| `--language LANG` | Language for `--explain` (auto-detected if omitted) |
 | `--scan-file PATH` | Scan Python file for all bugs (no traceback needed) |
 | `--json` | Output results as JSON |
 | `--run-sample` | Run a sample IndexError session |
@@ -940,6 +979,7 @@ code_debugger/
 │       ├── rag.py                # Retrieval-Augmented Debugging system
 │       ├── test_generator.py     # Automatic test generation
 │       ├── observability.py      # Metrics and observability tracking
+│       ├── error_explainer.py    # Offline multi-language error explainer (why + fix)
 │       └── agents/               # 10 specialized debug agents
 │           ├── __init__.py
 │           ├── stack_trace_agent.py
@@ -1027,7 +1067,7 @@ All Phase 1 and Phase 2 items from **[PRD.md](PRD.md)** are now **implemented**:
 
 8. **Model string disconnect** — `DebuggingOrchestrator.__init__` defaults model to `"gpt-4o"` as a string, but the actual agents use `OPENROUTER_MODEL` from environment variables.
 
-9. **Fast debugger dictionary incomplete** — Covers 20+ error types but misses compound/custom exceptions like `json.JSONDecodeError`.
+9. **Fast debugger dictionary incomplete** — The old Python-only fast debugger covers 20+ error types but misses compound/custom exceptions like `json.JSONDecodeError`. The new multi-language explainer (`error_explainer.py`) has a generic fallback for unknown errors, and the V2 pipeline uses it as the offline path.
 
 10. **`run_async()` helper is fragile** — The helper in `v1_agents.py` has complex event loop handling that could fail in threaded environments.
 

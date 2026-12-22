@@ -53,6 +53,7 @@ def api_docs():
             "/health": "Health check",
             "/debug": "POST - Debug an error",
             "/api/debug": "POST - Debug an error (alias)",
+            "/api/explain": "POST - Explain any error in any language (offline, no LLM)",
             "/api/agents": "GET - Get debugging agents info",
             "/api/infrastructure/<agent>": "POST - Run infrastructure agent",
             "/api/infrastructure/full-audit": "POST - Run full infrastructure audit",
@@ -91,6 +92,13 @@ def debug_error():
         orchestrator = get_orchestrator()
         result = orchestrator.run_full_debugging_cycle(error_context)
 
+        from code_debugger.error_explainer import explain_error
+        explanation = explain_error(
+            error_context['error_trace'],
+            failing_file=error_context.get('failing_file') or '',
+            failing_line=error_context.get('failing_line'),
+            language=data.get('language'),
+        )
         return jsonify({
             "success": True,
             "validation_passed": result['validation_passed'],
@@ -98,7 +106,9 @@ def debug_error():
             "agents_used": [item['agent'] for item in result['session_history']],
             "root_cause_analysis": result['root_cause_analysis']['final_output'],
             "solution_architecture": result['solution_architecture']['final_output'],
-            "reliability_validation": result['reliability_validation']['final_output']
+            "reliability_validation": result['reliability_validation']['final_output'],
+            "explanation": explanation.to_dict(),
+            "explanation_markdown": explanation.to_markdown(),
         })
     except Exception as e:
         return jsonify({
@@ -106,6 +116,31 @@ def debug_error():
             "error": str(e),
             "type": type(e).__name__
         }), 500
+
+@app.route('/api/explain', methods=['POST'])
+@app.route('/v2/explain', methods=['POST'])
+def explain_error_endpoint():
+    """Explain any error in any language. Offline, no LLM or API key needed."""
+    try:
+        data = request.get_json()
+        if not data or 'error_trace' not in data:
+            return jsonify({"error": "Missing required field: error_trace"}), 400
+
+        from code_debugger.error_explainer import explain_error
+        explanation = explain_error(
+            data.get('error_trace', ''),
+            failing_file=data.get('failing_file', ''),
+            failing_line=data.get('failing_line'),
+            language=data.get('language'),
+            code_context=data.get('code_context', ''),
+        )
+        return jsonify({
+            **explanation.to_dict(),
+            "markdown": explanation.to_markdown(),
+        })
+    except Exception as e:
+        return jsonify({"success": False, "error": str(e), "type": type(e).__name__}), 500
+
 
 @app.route('/api/agents', methods=['GET'])
 def get_agents():
