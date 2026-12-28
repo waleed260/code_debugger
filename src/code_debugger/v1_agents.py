@@ -554,196 +554,717 @@ def _is_likely_traceback(text: str) -> bool:
     return False
 
 
+def _iter_target_names(target):
+    """Yield every variable name bound by an assignment target."""
+    import ast as ast_module
+    if isinstance(target, ast_module.Name):
+        yield target.id
+    elif isinstance(target, (ast_module.Tuple, ast_module.List)):
+        for elt in target.elts:
+            yield from _iter_target_names(elt)
+    elif isinstance(target, ast_module.Starred):
+        yield from _iter_target_names(target.value)
+
+
+def _iter_pattern_names(pattern):
+    """Yield every variable name bound by a match pattern (Python 3.10+)."""
+    import ast as ast_module
+    if pattern is None or not hasattr(ast_module, 'MatchAs'):
+        return
+    if isinstance(pattern, ast_module.MatchAs):
+        if pattern.name:
+            yield pattern.name
+        yield from _iter_pattern_names(pattern.pattern)
+    elif isinstance(pattern, ast_module.MatchStar):
+        if pattern.name:
+            yield pattern.name
+    elif isinstance(pattern, ast_module.MatchMapping):
+        if pattern.rest:
+            yield pattern.rest
+        for sub in pattern.patterns:
+            yield from _iter_pattern_names(sub)
+    elif isinstance(pattern, (ast_module.MatchSequence, ast_module.MatchOr)):
+        for sub in pattern.patterns:
+            yield from _iter_pattern_names(sub)
+    elif isinstance(pattern, ast_module.MatchClass):
+        for sub in list(pattern.patterns) + list(pattern.kwd_patterns):
+            yield from _iter_pattern_names(sub)
+
+
+class _ScopeCollector:
+    """Collect names bound directly in one scope. Does not enter nested functions."""
+
+    def __init__(self):
+        import ast as ast_module
+        self._ast = ast_module
+        self.names = set()
+        self.globals = set()
+
+    def visit(self, node):
+        if node is None:
+            return
+        method = getattr(self, 'visit_' + type(node).__name__, None)
+        if method is not None:
+            method(node)
+        else:
+            for child in self._ast.iter_child_nodes(node):
+                self.visit(child)
+
+    def _visit_args_defaults(self, args):
+        for default in list(args.defaults) + [d for d in args.kw_defaults if d is not None]:
+            self.visit(default)
+
+    def visit_FunctionDef(self, node):
+        self.names.add(node.name)
+        for d in node.decorator_list:
+            self.visit(d)
+        self._visit_args_defaults(node.args)
+
+    visit_AsyncFunctionDef = visit_FunctionDef
+
+    def visit_ClassDef(self, node):
+        self.names.add(node.name)
+        for d in node.decorator_list:
+            self.visit(d)
+
+    def visit_Lambda(self, node):
+        return
+
+    def visit_Global(self, node):
+        self.globals.update(node.names)
+
+    def visit_Assign(self, node):
+        for t in node.targets:
+            self.names.update(_iter_target_names(t))
+        self.visit(node.value)
+
+    def visit_AnnAssign(self, node):
+        self.names.update(_iter_target_names(node.target))
+        self.visit(node.value)
+
+    def visit_AugAssign(self, node):
+        self.names.update(_iter_target_names(node.target))
+        self.visit(node.value)
+
+    def visit_NamedExpr(self, node):
+        self.names.update(_iter_target_names(node.target))
+        self.visit(node.value)
+
+    def visit_For(self, node):
+        self.names.update(_iter_target_names(node.target))
+        self.visit(node.iter)
+        for stmt in list(node.body) + list(node.orelse):
+            self.visit(stmt)
+
+    visit_AsyncFor = visit_For
+
+    def visit_With(self, node):
+        for item in node.items:
+            if item.optional_vars is not None:
+                self.names.update(_iter_target_names(item.optional_vars))
+            self.visit(item.context_expr)
+        for stmt in node.body:
+            self.visit(stmt)
+
+    visit_AsyncWith = visit_With
+
+    def visit_Import(self, node):
+        for alias in node.names:
+            self.names.add(alias.asname or alias.name.split('.')[0])
+
+    def visit_ImportFrom(self, node):
+        for alias in node.names:
+            if alias.name != '*':
+                self.names.add(alias.asname or alias.name)
+
+    def visit_ExceptHandler(self, node):
+        if node.name:
+            self.names.add(node.name)
+        if node.type:
+            self.visit(node.type)
+        for stmt in node.body:
+            self.visit(stmt)
+
+    def visit_ListComp(self, node):
+        return
+
+    def visit_SetComp(self, node):
+        return
+
+    def visit_DictComp(self, node):
+        return
+
+    def visit_GeneratorExp(self, node):
+        return
+
+    def visit_MatchAs(self, node):
+        if node.name:
+            self.names.add(node.name)
+        self.visit(node.pattern)
+
+    def visit_MatchStar(self, node):
+        if node.name:
+            self.names.add(node.name)
+
+    def visit_MatchMapping(self, node):
+        if node.rest:
+            self.names.add(node.rest)
+        for p in node.patterns:
+            self.visit(p)
+
+
+def _collect_scope_names(body, args=None):
+    """Collect names bound in a body, plus optional function arguments."""
+    import ast as ast_module
+    collector = _ScopeCollector()
+    if args is not None:
+        for arg in list(getattr(args, 'posonlyargs', [])) + list(args.args) + list(args.kwonlyargs):
+            collector.names.add(arg.arg)
+        if args.vararg:
+            collector.names.add(args.vararg.arg)
+        if args.kwarg:
+            collector.names.add(args.kwarg.arg)
+    for stmt in body:
+        collector.visit(stmt)
+    return collector
+
+
+class _LoadCollector:
+    """Collect every name loaded anywhere in the module."""
+
+    def __init__(self):
+        import ast as ast_module
+        self._ast = ast_module
+        self.loaded = set()
+
+    def visit(self, node):
+        if node is None:
+            return
+        if isinstance(node, self._ast.Name) and isinstance(node.ctx, self._ast.Load):
+            self.loaded.add(node.id)
+        for child in self._ast.iter_child_nodes(node):
+            self.visit(child)
+
+
+class _UndefinedNameChecker:
+    """Scope-aware undefined name checker with typo suggestions."""
+
+    def __init__(self, module_names, builtins, issues, difflib_module):
+        import ast as ast_module
+        self._ast = ast_module
+        self.module_names = set(module_names)
+        self.builtins = builtins
+        self.issues = issues
+        self._difflib = difflib_module
+        self.scopes = [set(module_names)]
+        self.reported = set()
+        self.in_class_body = False
+        self.class_outer = []
+
+    def visit(self, node):
+        if node is None:
+            return
+        method = getattr(self, 'visit_' + type(node).__name__, None)
+        if method is not None:
+            method(node)
+        else:
+            for child in self._ast.iter_child_nodes(node):
+                self.visit(child)
+
+    def _push_function(self, node):
+        ast_module = self._ast
+        for d in node.decorator_list:
+            self.visit(d)
+        args = node.args
+        for default in list(args.defaults) + [d for d in args.kw_defaults if d is not None]:
+            self.visit(default)
+        if self.in_class_body and self.class_outer:
+            outer = self.class_outer[-1]
+        else:
+            outer = self.scopes[-1]
+        collector = _collect_scope_names(node.body, args)
+        self.scopes.append(outer | collector.names)
+        prev = self.in_class_body
+        self.in_class_body = False
+        for stmt in node.body:
+            self.visit(stmt)
+        self.in_class_body = prev
+        self.scopes.pop()
+
+    def visit_FunctionDef(self, node):
+        self._push_function(node)
+
+    visit_AsyncFunctionDef = visit_FunctionDef
+
+    def visit_ClassDef(self, node):
+        for d in node.decorator_list:
+            self.visit(d)
+        for base in node.bases:
+            self.visit(base)
+        for kw in node.keywords:
+            self.visit(kw.value)
+        outer = self.scopes[-1]
+        collector = _collect_scope_names(node.body)
+        self.scopes.append(outer | collector.names)
+        prev = self.in_class_body
+        self.class_outer.append(outer)
+        self.in_class_body = True
+        for stmt in node.body:
+            self.visit(stmt)
+        self.in_class_body = prev
+        self.class_outer.pop()
+        self.scopes.pop()
+
+    def visit_Lambda(self, node):
+        args = node.args
+        for default in list(args.defaults) + [d for d in args.kw_defaults if d is not None]:
+            self.visit(default)
+        local = set()
+        for arg in list(getattr(args, 'posonlyargs', [])) + list(args.args) + list(args.kwonlyargs):
+            local.add(arg.arg)
+        if args.vararg:
+            local.add(args.vararg.arg)
+        if args.kwarg:
+            local.add(args.kwarg.arg)
+        self.scopes.append(self.scopes[-1] | local)
+        self.visit(node.body)
+        self.scopes.pop()
+
+    def _visit_comp(self, node):
+        ast_module = self._ast
+        names = set()
+        for gen in node.generators:
+            names.update(_iter_target_names(gen.target))
+        if node.generators:
+            self.visit(node.generators[0].iter)
+        self.scopes.append(self.scopes[-1] | names)
+        for idx, gen in enumerate(node.generators):
+            if idx > 0:
+                self.visit(gen.iter)
+            for cond in gen.ifs:
+                self.visit(cond)
+        if isinstance(node, ast_module.DictComp):
+            self.visit(node.key)
+            self.visit(node.value)
+        else:
+            self.visit(node.elt)
+        self.scopes.pop()
+
+    visit_ListComp = _visit_comp
+    visit_SetComp = _visit_comp
+    visit_DictComp = _visit_comp
+    visit_GeneratorExp = _visit_comp
+
+    def visit_Name(self, node):
+        ast_module = self._ast
+        if not isinstance(node.ctx, ast_module.Load):
+            return
+        name = node.id
+        if name in self.builtins:
+            return
+        for scope in self.scopes:
+            if name in scope:
+                return
+        lineno = getattr(node, 'lineno', 0)
+        key = (name, lineno)
+        if key in self.reported:
+            return
+        self.reported.add(key)
+        candidates = set(self.builtins) | self.module_names
+        for scope in self.scopes:
+            candidates |= scope
+        matches = self._difflib.get_close_matches(
+            name, [c for c in candidates if c != name], n=1, cutoff=0.72)
+        suggestion = matches[0] if matches else None
+        message = f'Variable "{name}" is not defined'
+        fix = '# Define the variable before this line, or check the spelling'
+        if suggestion:
+            message += f'. Did you mean "{suggestion}"?'
+            fix = f'# Did you mean "{suggestion}"? Or define "{name}" first.'
+        self.issues.append({
+            'type': 'UndefinedVariable',
+            'line': lineno,
+            'message': message,
+            'severity': 'error',
+            'fix': fix,
+        })
+
+
+def _extra_source_issues(tree, code, builtins, loaded_names):
+    """Find common bugs and bad patterns beyond undefined names."""
+    import ast as ast_module
+    import difflib
+    issues = []
+    seen = set()
+
+    def report(kind, line, message, severity, fix, col=0):
+        key = (kind, line, message)
+        if key in seen:
+            return
+        seen.add(key)
+        issues.append({
+            'type': kind,
+            'line': line,
+            'message': message,
+            'severity': severity,
+            'fix': fix,
+        })
+
+    mutable_types = (ast_module.List, ast_module.Dict, ast_module.Set,
+                     ast_module.ListComp, ast_module.DictComp, ast_module.SetComp)
+
+    # Mutable default arguments
+    for node in ast_module.walk(tree):
+        if isinstance(node, (ast_module.FunctionDef, ast_module.AsyncFunctionDef)):
+            args = node.args
+            positional = list(getattr(args, 'posonlyargs', [])) + list(args.args)
+            paired = positional[len(positional) - len(args.defaults):] if args.defaults else []
+            for param, default in zip(paired, args.defaults):
+                if isinstance(default, mutable_types):
+                    report('MutableDefaultArg', default.lineno,
+                           f'Mutable default argument "{param.arg}" in "{node.name}" is shared between all calls',
+                           'warning',
+                           f'# Use {param.arg}=None and set it inside the function:\n# if {param.arg} is None: {param.arg} = []')
+            for param, default in zip(args.kwonlyargs, args.kw_defaults):
+                if default is not None and isinstance(default, mutable_types):
+                    report('MutableDefaultArg', default.lineno,
+                           f'Mutable default argument "{param.arg}" in "{node.name}" is shared between all calls',
+                           'warning',
+                           f'# Use {param.arg}=None and set it inside the function')
+
+    # Too many parameters
+    for node in ast_module.walk(tree):
+        if isinstance(node, (ast_module.FunctionDef, ast_module.AsyncFunctionDef)):
+            total = len(node.args.args) + len(getattr(node.args, 'posonlyargs', [])) + len(node.args.kwonlyargs)
+            if total > 6:
+                report('TooManyArgs', node.lineno,
+                       f'Function "{node.name}" has {total} parameters',
+                       'warning',
+                       f'# Reduce parameters or pass a config object / **kwargs to "{node.name}"')
+
+    # Duplicate dictionary keys
+    for node in ast_module.walk(tree):
+        if isinstance(node, ast_module.Dict):
+            seen_keys = {}
+            for key in node.keys:
+                if isinstance(key, ast_module.Constant) and isinstance(key.value, (str, int, float, bool, type(None))):
+                    k = (type(key.value).__name__, key.value)
+                    if k in seen_keys:
+                        report('DuplicateKey', key.lineno,
+                               f'Duplicate dictionary key {key.value!r}; the later value overwrites the first',
+                               'warning',
+                               '# Remove the duplicate key or change its name')
+                    else:
+                        seen_keys[k] = key
+
+    # Unreachable code after return / raise / break / continue
+    for node in ast_module.walk(tree):
+        for attr in ('body', 'orelse', 'finalbody'):
+            stmts = getattr(node, attr, None)
+            if not isinstance(stmts, list) or not stmts:
+                continue
+            if not all(isinstance(s, ast_module.stmt) for s in stmts):
+                continue
+            for idx, stmt in enumerate(stmts[:-1]):
+                if isinstance(stmt, (ast_module.Return, ast_module.Raise, ast_module.Break, ast_module.Continue)):
+                    nxt = stmts[idx + 1]
+                    report('UnreachableCode', getattr(nxt, 'lineno', getattr(stmt, 'lineno', 0)),
+                           f'Code after "{type(stmt).__name__.lower()}" on line {getattr(stmt, "lineno", "?")} can never run',
+                           'warning',
+                           '# Remove this code or move it before the return/raise/break/continue')
+                    break
+
+    # Comparisons, bare except, division by zero
+    for node in ast_module.walk(tree):
+        if isinstance(node, ast_module.Compare):
+            for op, right in zip(node.ops, node.comparators):
+                if isinstance(op, (ast_module.Eq, ast_module.NotEq)) and isinstance(right, ast_module.Constant) and right.value is None:
+                    op_text = '==' if isinstance(op, ast_module.Eq) else '!='
+                    report('CompareToNone', node.lineno,
+                           f'Use "{"is" if isinstance(op, ast_module.Eq) else "is not"} None" instead of "{op_text} None"',
+                           'style',
+                           'Replace "== None" with "is None" (or "!= None" with "is not None")')
+                elif isinstance(op, (ast_module.Is, ast_module.IsNot)) and isinstance(right, ast_module.Constant):
+                    if right.value is not None and not isinstance(right.value, bool):
+                        op_text = 'is' if isinstance(op, ast_module.Is) else 'is not'
+                        report('IsWithLiteral', node.lineno,
+                               f'Use "{"==" if isinstance(op, ast_module.Is) else "!="}" instead of "{op_text}" with literal {right.value!r}',
+                               'warning',
+                               f'# Use the equality operator for values: == {right.value!r}')
+
+        elif isinstance(node, ast_module.ExceptHandler) and node.type is None:
+            report('BareExcept', node.lineno,
+                   'Bare except: catches ALL exceptions and can hide bugs',
+                   'warning',
+                   'except Exception:  # Replace with a specific exception type')
+
+        elif isinstance(node, ast_module.BinOp) and isinstance(node.op, (ast_module.Div, ast_module.FloorDiv, ast_module.Mod)):
+            if isinstance(node.right, ast_module.Constant) and node.right.value == 0:
+                report('DivisionByZero', node.lineno,
+                       'Division by zero literal detected',
+                       'error',
+                       '# Check that the divisor is not zero before dividing')
+
+    # Off-by-one loop: range(len(x) + 1)
+    for node in ast_module.walk(tree):
+        if isinstance(node, ast_module.Call) and isinstance(node.func, ast_module.Name) and node.func.id == 'range' and len(node.args) == 1:
+            arg = node.args[0]
+            if (isinstance(arg, ast_module.BinOp) and isinstance(arg.op, ast_module.Add)
+                    and isinstance(arg.right, ast_module.Constant) and arg.right.value == 1
+                    and isinstance(arg.left, ast_module.Call)
+                    and isinstance(arg.left.func, ast_module.Name) and arg.left.func.id == 'len'):
+                report('OffByOneLoop', node.lineno,
+                       'range(len(...) + 1) loops one step too far and can raise IndexError',
+                       'warning',
+                       '# Use range(len(items)) or iterate the items directly: for item in items:')
+
+    # Shadowing builtins
+    common_builtins = {
+        'list', 'dict', 'set', 'tuple', 'str', 'int', 'float', 'bool', 'bytes', 'id', 'type',
+        'input', 'open', 'sum', 'len', 'min', 'max', 'filter', 'map', 'zip', 'range', 'format',
+        'hash', 'iter', 'next', 'print', 'object', 'property', 'slice', 'vars', 'dir', 'all',
+        'any', 'round', 'sorted', 'reversed', 'enumerate', 'abs', 'ord', 'chr', 'compile',
+        'callable', 'getattr', 'setattr', 'delattr', 'hasattr', 'isinstance', 'issubclass',
+        'super', 'staticmethod', 'classmethod',
+    }
+    for node in ast_module.walk(tree):
+        if isinstance(node, (ast_module.Assign, ast_module.AnnAssign, ast_module.AugAssign)):
+            targets = node.targets if isinstance(node, ast_module.Assign) else [node.target]
+            for target in targets:
+                for name in _iter_target_names(target):
+                    if name in common_builtins and name in builtins:
+                        report('ShadowBuiltin', getattr(node, 'lineno', 0),
+                               f'Variable name "{name}" shadows the Python builtin "{name}"',
+                               'warning',
+                               f'# Rename it, for example "{name}_value"')
+
+    # Dangerous eval / exec
+    for node in ast_module.walk(tree):
+        if isinstance(node, ast_module.Call) and isinstance(node.func, ast_module.Name) and node.func.id in ('eval', 'exec'):
+            report('DangerousCall', node.lineno,
+                   f'Avoid {node.func.id}(): it can run arbitrary code',
+                   'warning',
+                   '# Use ast.literal_eval() for literals, or parse input explicitly')
+
+    # Return inside finally
+    for node in ast_module.walk(tree):
+        if isinstance(node, ast_module.Try):
+            for stmt in node.finalbody:
+                if isinstance(stmt, ast_module.Return):
+                    report('ReturnInFinally', stmt.lineno,
+                           'return inside finally block hides exceptions and return values',
+                           'warning',
+                           '# Move the return outside the finally block')
+
+    # Duplicate function names in the same body
+    for node in ast_module.walk(tree):
+        for attr in ('body',):
+            body = getattr(node, attr, None)
+            if not isinstance(body, list):
+                continue
+            seen_funcs = {}
+            for stmt in body:
+                if isinstance(stmt, (ast_module.FunctionDef, ast_module.AsyncFunctionDef)):
+                    if stmt.name in seen_funcs:
+                        report('RedefinedFunction', stmt.lineno,
+                               f'Function "{stmt.name}" is already defined on line {seen_funcs[stmt.name]}; the new definition replaces it',
+                               'warning',
+                               '# Rename the function or remove the old definition')
+                    else:
+                        seen_funcs[stmt.name] = stmt.lineno
+
+    # Unused imports
+    all_names = set()
+    for node in ast_module.walk(tree):
+        if isinstance(node, ast_module.Assign):
+            for target in node.targets:
+                if isinstance(target, ast_module.Name) and target.id == '__all__':
+                    if isinstance(node.value, (ast_module.List, ast_module.Tuple)):
+                        for elt in node.value.elts:
+                            if isinstance(elt, ast_module.Constant) and isinstance(elt.value, str):
+                                all_names.add(elt.value)
+    code_lines = code.splitlines()
+    for node in ast_module.walk(tree):
+        if isinstance(node, ast_module.Import):
+            for alias in node.names:
+                bound = alias.asname or alias.name.split('.')[0]
+                line_text = code_lines[node.lineno - 1] if 0 < node.lineno <= len(code_lines) else ''
+                if 'noqa' in line_text.lower():
+                    continue
+                if bound not in loaded_names and bound not in all_names and not bound.startswith('_'):
+                    report('UnusedImport', node.lineno,
+                           f'Import "{bound}" is never used',
+                           'style',
+                           f'# Remove the unused import "{bound}"')
+        elif isinstance(node, ast_module.ImportFrom):
+            if node.module == '__future__':
+                continue
+            line_text = code_lines[node.lineno - 1] if 0 < node.lineno <= len(code_lines) else ''
+            if 'noqa' in line_text.lower():
+                continue
+            for alias in node.names:
+                if alias.name == '*':
+                    continue
+                bound = alias.asname or alias.name
+                if bound not in loaded_names and bound not in all_names and not bound.startswith('_'):
+                    report('UnusedImport', node.lineno,
+                           f'Import "{bound}" is never used',
+                           'style',
+                           f'# Remove the unused import "{bound}"')
+
+    # Unused local variables in functions
+    for node in ast_module.walk(tree):
+        if isinstance(node, (ast_module.FunctionDef, ast_module.AsyncFunctionDef)):
+            params = set()
+            for arg in list(getattr(node.args, 'posonlyargs', [])) + list(node.args.args) + list(node.args.kwonlyargs):
+                params.add(arg.arg)
+            if node.args.vararg:
+                params.add(node.args.vararg.arg)
+            if node.args.kwarg:
+                params.add(node.args.kwarg.arg)
+            collector = _ScopeCollector()
+            for stmt in node.body:
+                collector.visit(stmt)
+            assigned_lines = {}
+            for stmt in node.body:
+                for sub in ast_module.walk(stmt):
+                    if isinstance(sub, ast_module.Assign):
+                        for target in sub.targets:
+                            for name in _iter_target_names(target):
+                                assigned_lines.setdefault(name, getattr(sub, 'lineno', 0))
+            for name, line in assigned_lines.items():
+                if name in params or name.startswith('_') or name in node.name:
+                    continue
+                if name not in loaded_names:
+                    report('UnusedVariable', line,
+                           f'Variable "{name}" is assigned but never used',
+                           'style',
+                           f'# Remove the variable or use it')
+
+    # Class self attribute typos
+    for cls in [n for n in ast_module.walk(tree) if isinstance(n, ast_module.ClassDef)]:
+        known = set()
+        for stmt in cls.body:
+            if isinstance(stmt, (ast_module.FunctionDef, ast_module.AsyncFunctionDef)):
+                known.add(stmt.name)
+            elif isinstance(stmt, ast_module.Assign):
+                for target in stmt.targets:
+                    known.update(_iter_target_names(target))
+        loaded_attrs = []
+        for sub in ast_module.walk(cls):
+            if isinstance(sub, ast_module.Attribute) and isinstance(sub.value, ast_module.Name) and sub.value.id in ('self', 'cls'):
+                if isinstance(sub.ctx, (ast_module.Store, ast_module.Del)):
+                    known.add(sub.attr)
+                elif isinstance(sub.ctx, ast_module.Load):
+                    loaded_attrs.append((sub.attr, getattr(sub, 'lineno', 0)))
+        known_clean = [k for k in known if not k.startswith('__')]
+        seen_attr = set()
+        for attr, line in loaded_attrs:
+            if attr in known or attr.startswith('__') or (attr, line) in seen_attr:
+                continue
+            seen_attr.add((attr, line))
+            matches = difflib.get_close_matches(attr, [k for k in known_clean if k != attr], n=1, cutoff=0.7)
+            if matches:
+                report('SelfAttributeTypo', line,
+                       f'self.{attr} is never set in class "{cls.name}". Did you mean self.{matches[0]}?',
+                       'warning',
+                       f'# Change self.{attr} to self.{matches[0]}, or set self.{attr} in __init__')
+
+    return issues
+
+
 def _analyze_source_code(code: str) -> Dict[str, Any]:
     """Analyze source code for bugs and generate fixes using AST."""
     import ast as ast_module
-    import textwrap
+    import difflib
+    import builtins as _builtins_module
 
     issues = []
-    fixes = {}
-    defined_names = set()
-    used_names = set()
-    function_bodies = {}
 
     try:
         tree = ast_module.parse(code)
     except SyntaxError as e:
         fix = _syntax_error_fix(code, e)
+        has_fix = not fix.lstrip().startswith('#')
         return {
-            'issues': [{'type': 'SyntaxError', 'line': e.lineno or 0, 'message': str(e)}],
+            'issues': [{'type': 'SyntaxError', 'line': e.lineno or 0, 'message': str(e),
+                        'severity': 'error', 'fix': '# ' + (e.msg or 'Fix the syntax error')}],
             'has_errors': True,
             'summary': f'Syntax error: {e}',
-            'fixed_code': fix,
-            'has_fix': True,
+            'fixed_code': fix if has_fix else '',
+            'has_fix': has_fix,
         }
 
-    # First pass: collect defined names (including function params)
-    # Also get all Python builtins to avoid false positives
-    import builtins as _builtins_module
     builtins = set(dir(_builtins_module))
-    builtins.update({'self', 'cls', 'Any', 'Dict', 'List', 'Optional', 'Tuple', 'Set',
-                     'Callable', 'Union', 'Type', 'Iterable', 'Iterator', 'Generator',
-                     'Pattern', 'Match', 'defaultdict', 'OrderedDict', 'Counter', 'deque',
-                     'namedtuple', 'ChainMap', 'Enum', 'IntEnum', 'Flag', 'auto',
-                     'dataclass', 'field', 'asdict', 'dataclasses', 'functools', 'itertools',
-                     'collections', '__name__', '__file__', '__init__', '__str__', '__repr__',
-                     '__call__', '__getitem__', '__setitem__', '__delitem__', '__contains__',
-                     '__iter__', '__next__', '__len__', '__enter__', '__exit__'})
+    builtins.update({
+        'Any', 'Dict', 'List', 'Optional', 'Tuple', 'Set', 'FrozenSet', 'Callable', 'Union',
+        'Type', 'Iterable', 'Iterator', 'Generator', 'Sequence', 'Mapping', 'MutableMapping',
+        'MutableSequence', 'Pattern', 'Match', 'TypeVar', 'Generic', 'Protocol', 'Literal',
+        'Final', 'ClassVar', 'Awaitable', 'Coroutine', 'AsyncIterator', 'AsyncIterable',
+        'NoReturn', 'Annotated', 'Self', 'ParamSpec', 'Concatenate', 'overload', 'cast',
+        'TYPE_CHECKING', 'runtime_checkable', 'TypedDict', 'NamedTuple', 'dataclass', 'field',
+        'asdict', 'defaultdict', 'OrderedDict', 'Counter', 'deque', 'namedtuple', 'ChainMap',
+        'Enum', 'IntEnum', 'Flag', 'auto', 'dataclasses', 'functools', 'itertools', 'collections',
+        '__name__', '__file__', '__doc__', '__package__', '__spec__', '__loader__',
+        '__builtins__', '__debug__', '__annotations__', '__all__', '__init__', '__str__',
+        '__repr__', '__call__', '__getitem__', '__setitem__', '__delitem__', '__contains__',
+        '__iter__', '__next__', '__len__', '__enter__', '__exit__', '__eq__', '__hash__',
+        '__lt__', '__le__', '__gt__', '__ge__', '__ne__', '__add__', '__sub__', '__mul__',
+        '__truediv__', '__floordiv__', '__mod__', '__pow__', '__neg__', '__bool__',
+        '__getattr__', '__setattr__', '__delattr__', '__new__', '__del__', '__await__',
+        '__aiter__', '__anext__', '__aenter__', '__aexit__', '__post_init__', '__slots__',
+    })
 
-    for node in ast_module.walk(tree):
-        if isinstance(node, ast_module.FunctionDef):
-            defined_names.add(node.name)
-            function_bodies[node.name] = node
-            for arg in node.args.args:
-                defined_names.add(arg.arg)
-            if node.args.vararg:
-                defined_names.add(node.args.vararg.arg)
-            if node.args.kwarg:
-                defined_names.add(node.args.kwarg.arg)
-            for arg in node.args.kwonlyargs:
-                defined_names.add(arg.arg)
-            for arg in node.args.posonlyargs:
-                defined_names.add(arg.arg)
-            for default in node.args.defaults:
-                if isinstance(default, ast_module.Name):
-                    defined_names.add(default.id)
-        elif isinstance(node, ast_module.ClassDef):
-            defined_names.add(node.name)
-        elif isinstance(node, ast_module.Assign):
-            for t in node.targets:
-                if isinstance(t, ast_module.Name):
-                    defined_names.add(t.id)
-                elif isinstance(t, (ast_module.List, ast_module.Tuple)):
-                    for elt in t.elts:
-                        if isinstance(elt, ast_module.Name):
-                            defined_names.add(elt.id)
-        elif isinstance(node, ast_module.Import):
-            for alias in node.names:
-                defined_names.add(alias.asname or alias.name)
-        elif isinstance(node, ast_module.ImportFrom):
-            for alias in node.names:
-                defined_names.add(alias.asname or alias.name)
-        elif isinstance(node, (ast_module.For, ast_module.AsyncFor)):
-            if isinstance(node.target, ast_module.Name):
-                defined_names.add(node.target.id)
-            elif isinstance(node.target, (ast_module.List, ast_module.Tuple)):
-                for elt in node.target.elts:
-                    if isinstance(elt, ast_module.Name):
-                        defined_names.add(elt.id)
-        elif isinstance(node, ast_module.comprehension):
-            if isinstance(node.target, ast_module.Name):
-                defined_names.add(node.target.id)
-            elif isinstance(node.target, (ast_module.List, ast_module.Tuple)):
-                for elt in node.target.elts:
-                    if isinstance(elt, ast_module.Name):
-                        defined_names.add(elt.id)
-        elif isinstance(node, ast_module.ExceptHandler) and node.name:
-            defined_names.add(node.name)
-        elif isinstance(node, ast_module.With) or isinstance(node, ast_module.AsyncWith):
-            for item in node.items:
-                if item.optional_vars and isinstance(item.optional_vars, ast_module.Name):
-                    defined_names.add(item.optional_vars.id)
+    # Module level bindings (all top-level names, so forward references do not false-positive)
+    module_collector = _collect_scope_names(tree.body)
+    module_names = set(module_collector.names)
+    # Names declared "global" inside functions also live at module level
+    for sub in ast_module.walk(tree):
+        if isinstance(sub, ast_module.Global):
+            module_names.update(sub.names)
 
-    # Second pass: find bugs
-    for node in ast_module.walk(tree):
-        if isinstance(node, ast_module.Name) and isinstance(node.ctx, ast_module.Load):
-            used_names.add(node.id)
-            undefined = node.id not in builtins and node.id not in defined_names
-            if undefined and node.id[0].islower() and node.id != 'self' and node.id != 'cls':
-                issues.append({
-                    'type': 'UndefinedVariable',
-                    'line': node.lineno,
-                    'message': f'Variable "{node.id}" might be undefined or out of scope',
-                    'severity': 'error',
-                    'fix': f'# Define "{node.id}" before use or check scope',
-                })
+    load_collector = _LoadCollector()
+    load_collector.visit(tree)
+    loaded_names = load_collector.loaded
 
-        elif isinstance(node, ast_module.FunctionDef):
-            if len(node.args.args) > 6:
-                issues.append({
-                    'type': 'TooManyArgs',
-                    'line': node.lineno,
-                    'message': f'Function "{node.name}" has {len(node.args.args)} parameters',
-                    'severity': 'warning',
-                    'fix': f'# Reduce parameters or use **kwargs for "{node.name}"',
-                })
+    # Scope-aware undefined names
+    checker = _UndefinedNameChecker(module_names, builtins, issues, difflib)
+    for stmt in tree.body:
+        checker.visit(stmt)
 
-            if node.name == '__init__':
-                for stmt in node.body:
-                    if isinstance(stmt, ast_module.Assign):
-                        for t in stmt.targets:
-                            if isinstance(t, ast_module.Attribute) and isinstance(t.value, ast_module.Name) and t.value.id == 'self':
-                                attr_name = t.attr
-                                if attr_name not in [s.attr for s in ast_module.walk(tree) if isinstance(s, ast_module.Attribute) and isinstance(s.value, ast_module.Name) and s.value.id == 'self']:
-                                    pass
+    # Extra bug checks
+    issues.extend(_extra_source_issues(tree, code, builtins, loaded_names))
 
-        elif isinstance(node, ast_module.BinOp) and isinstance(node.op, ast_module.Div):
-            if isinstance(node.right, ast_module.Constant) and node.right.value == 0:
-                issues.append({
-                    'type': 'DivisionByZero',
-                    'line': node.lineno,
-                    'message': 'Division by zero literal detected',
-                    'severity': 'error',
-                    'fix': '# Add zero check before division',
-                })
+    # Dedupe and sort by line, errors first
+    severity_rank = {'error': 0, 'warning': 1, 'style': 2}
+    unique = {}
+    for issue in issues:
+        key = (issue.get('type'), issue.get('line'), issue.get('message'))
+        if key not in unique:
+            unique[key] = issue
+    issues = sorted(unique.values(), key=lambda i: (i.get('line') or 0, severity_rank.get(i.get('severity'), 3)))
 
-        elif isinstance(node, ast_module.Compare):
-            for op, right in zip(node.ops, node.comparators):
-                if isinstance(op, (ast_module.Is, ast_module.IsNot)):
-                    if isinstance(node.left, ast_module.Constant) and node.left.value is None:
-                        pass
-                    elif isinstance(right, ast_module.Constant) and right.value is None:
-                        if not isinstance(node.left, ast_module.Call):
-                            pass
-                elif isinstance(op, ast_module.Eq):
-                    if isinstance(right, ast_module.Constant) and right.value is None:
-                        issues.append({
-                            'type': 'CompareToNone',
-                            'line': node.lineno,
-                            'message': 'Use "is None" instead of "== None"',
-                            'severity': 'style',
-                            'fix': node.left.id + ' is None' if isinstance(node.left, ast_module.Name) else 'Use is None',
-                        })
-
-        elif isinstance(node, ast_module.Try):
-            has_bare_except = any(
-                isinstance(h, ast_module.ExceptHandler) and h.type is None
-                for h in node.handlers
-            )
-            if has_bare_except:
-                issues.append({
-                    'type': 'BareExcept',
-                    'line': node.lineno,
-                    'message': 'Bare except: catches ALL exceptions, may hide bugs',
-                    'severity': 'warning',
-                    'fix': 'except SpecificException:  # Replace with specific exception',
-                })
-
-        elif isinstance(node, ast_module.Return):
-            parent = _find_parent_function(tree, node)
-            if parent:
-                func_body = function_bodies.get(parent)
-                has_return_val = any(
-                    isinstance(n, ast_module.Return) and n.value is not None
-                    for n in ast_module.walk(func_body) if isinstance(n, ast_module.Return)
-                ) if func_body else True
-                if not has_return_val and node.value is not None:
-                    pass
-
-    # Generate fixed code
+    # Generate fixed code (only safe automatic fixes)
     lines = code.splitlines()
     has_fix = False
     fixed_lines = list(lines)
 
     for issue in issues:
+        line_idx = issue.get('line', 0) - 1
+        if not (0 <= line_idx < len(lines)):
+            continue
+        original = lines[line_idx]
+        fixed = original
         if issue['type'] == 'CompareToNone':
-            line_idx = issue['line'] - 1
-            if 0 <= line_idx < len(lines):
-                original = lines[line_idx]
-                fixed = original.replace('== None', 'is None').replace('!= None', 'is not None')
-                if fixed != original:
-                    fixed_lines[line_idx] = fixed
-                    has_fix = True
+            fixed = original.replace('== None', 'is None').replace('!= None', 'is not None')
+        elif issue['type'] == 'BareExcept':
+            stripped = original.strip()
+            if stripped == 'except:':
+                indent = original[:len(original) - len(original.lstrip())]
+                fixed = indent + 'except Exception:'
+        if fixed != original:
+            fixed_lines[line_idx] = fixed
+            has_fix = True
 
     fixed_code = '\n'.join(fixed_lines)
     if fixed_code == code:
@@ -751,22 +1272,21 @@ def _analyze_source_code(code: str) -> Dict[str, Any]:
         has_fix = False
 
     # Build summary with explicit Error Explanation + Corrected Code sections
-    lines_list = [
-        '## Error Explanation\n',
-    ]
+    lines_list = ['## Error Explanation\n']
+
+    error_list = [i for i in issues if i['severity'] == 'error']
+    warning_list = [i for i in issues if i['severity'] == 'warning']
+    style_list = [i for i in issues if i['severity'] == 'style']
 
     if not issues:
         lines_list.append('No issues found. Code looks clean.\n')
-        error_list = warning_list = style_list = []
     else:
-        error_list = [i for i in issues if i['severity'] == 'error']
-        warning_list = [i for i in issues if i['severity'] == 'warning']
-        style_list = [i for i in issues if i['severity'] == 'style']
         lines_list.append(f'**Issues Found**: {len(error_list)} errors, {len(warning_list)} warnings, {len(style_list)} style\n')
-
         for issue in issues:
             icon = '🔴' if issue['severity'] == 'error' else '🟡' if issue['severity'] == 'warning' else '🔵'
-            lines_list.append(f'{icon} **L{issue["line"]}**: {issue["message"]}')
+            lines_list.append(f'{icon} **L{issue["line"]}** `{issue["type"]}`: {issue["message"]}')
+            if issue.get('fix'):
+                lines_list.append(f'   - Fix: {issue["fix"].splitlines()[0]}')
 
     lines_list.append('')
     lines_list.append('## Corrected Code\n')
@@ -774,7 +1294,7 @@ def _analyze_source_code(code: str) -> Dict[str, Any]:
     if has_fix and fixed_code:
         lines_list.append('```diff')
         for i in range(len(lines)):
-            ln = f'{i+1:3d}'
+            ln = f'{i + 1:3d}'
             old = lines[i] if i < len(lines) else ''
             new = fixed_lines[i] if i < len(fixed_lines) else ''
             if old != new:
@@ -784,12 +1304,16 @@ def _analyze_source_code(code: str) -> Dict[str, Any]:
                 lines_list.append(f' {ln}| {old}')
         lines_list.append('```\n')
     elif issues:
-        annotated = list(lines)
+        by_line = {}
         for issue in issues:
-            idx = issue['line'] - 1
-            if 0 <= idx < len(annotated) and not annotated[idx].strip().startswith('#'):
-                indent = len(annotated[idx]) - len(annotated[idx].lstrip())
-                annotated[idx] += f'  # FIX: {issue["message"]}'
+            if issue.get('line'):
+                by_line.setdefault(issue['line'], []).append(issue)
+        annotated = []
+        for i, line in enumerate(lines, 1):
+            for issue in by_line.get(i, []):
+                indent = ' ' * (len(line) - len(line.lstrip()))
+                annotated.append(f'{indent}# ⚠ L{i} {issue["type"]}: {issue["message"]}')
+            annotated.append(line)
         lines_list.append('```python\n' + '\n'.join(annotated) + '\n```\n')
         lines_list.append('\n*Manual fixes needed for the issues above.*\n')
     else:
@@ -803,6 +1327,8 @@ def _analyze_source_code(code: str) -> Dict[str, Any]:
         lines_list.append('- 🟡 Address warnings for better reliability')
     if style_list:
         lines_list.append('- 🔵 Apply style suggestions for readability')
+    if not issues:
+        lines_list.append('- ✅ No action needed')
 
     return {
         'issues': issues,
@@ -811,17 +1337,6 @@ def _analyze_source_code(code: str) -> Dict[str, Any]:
         'fixed_code': fixed_code,
         'summary': '\n'.join(lines_list),
     }
-
-
-def _find_parent_function(tree, target_node):
-    """Find the name of the function containing a given node."""
-    import ast
-    for node in ast.walk(tree):
-        if isinstance(node, ast.FunctionDef):
-            for child in ast.walk(node):
-                if child is target_node:
-                    return node.name
-    return None
 
 
 def _syntax_error_fix(code: str, error: SyntaxError) -> str:
