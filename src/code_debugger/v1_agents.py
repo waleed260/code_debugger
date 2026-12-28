@@ -566,31 +566,6 @@ def _iter_target_names(target):
         yield from _iter_target_names(target.value)
 
 
-def _iter_pattern_names(pattern):
-    """Yield every variable name bound by a match pattern (Python 3.10+)."""
-    import ast as ast_module
-    if pattern is None or not hasattr(ast_module, 'MatchAs'):
-        return
-    if isinstance(pattern, ast_module.MatchAs):
-        if pattern.name:
-            yield pattern.name
-        yield from _iter_pattern_names(pattern.pattern)
-    elif isinstance(pattern, ast_module.MatchStar):
-        if pattern.name:
-            yield pattern.name
-    elif isinstance(pattern, ast_module.MatchMapping):
-        if pattern.rest:
-            yield pattern.rest
-        for sub in pattern.patterns:
-            yield from _iter_pattern_names(sub)
-    elif isinstance(pattern, (ast_module.MatchSequence, ast_module.MatchOr)):
-        for sub in pattern.patterns:
-            yield from _iter_pattern_names(sub)
-    elif isinstance(pattern, ast_module.MatchClass):
-        for sub in list(pattern.patterns) + list(pattern.kwd_patterns):
-            yield from _iter_pattern_names(sub)
-
-
 class _ScopeCollector:
     """Collect names bound directly in one scope. Does not enter nested functions."""
 
@@ -599,6 +574,8 @@ class _ScopeCollector:
         self._ast = ast_module
         self.names = set()
         self.globals = set()
+        self.nonlocals = set()
+        self.aug_only = set()
 
     def visit(self, node):
         if node is None:
@@ -610,12 +587,27 @@ class _ScopeCollector:
             for child in self._ast.iter_child_nodes(node):
                 self.visit(child)
 
+    def _bind(self, names):
+        for name in names:
+            if name in self.globals or name in self.nonlocals:
+                continue
+            self.names.add(name)
+            self.aug_only.discard(name)
+
+    def _bind_aug(self, names):
+        for name in names:
+            if name in self.globals or name in self.nonlocals:
+                continue
+            if name not in self.names:
+                self.names.add(name)
+                self.aug_only.add(name)
+
     def _visit_args_defaults(self, args):
         for default in list(args.defaults) + [d for d in args.kw_defaults if d is not None]:
             self.visit(default)
 
     def visit_FunctionDef(self, node):
-        self.names.add(node.name)
+        self._bind([node.name])
         for d in node.decorator_list:
             self.visit(d)
         self._visit_args_defaults(node.args)
@@ -623,7 +615,7 @@ class _ScopeCollector:
     visit_AsyncFunctionDef = visit_FunctionDef
 
     def visit_ClassDef(self, node):
-        self.names.add(node.name)
+        self._bind([node.name])
         for d in node.decorator_list:
             self.visit(d)
 
@@ -633,25 +625,28 @@ class _ScopeCollector:
     def visit_Global(self, node):
         self.globals.update(node.names)
 
+    def visit_Nonlocal(self, node):
+        self.nonlocals.update(node.names)
+
     def visit_Assign(self, node):
         for t in node.targets:
-            self.names.update(_iter_target_names(t))
+            self._bind(_iter_target_names(t))
         self.visit(node.value)
 
     def visit_AnnAssign(self, node):
-        self.names.update(_iter_target_names(node.target))
+        self._bind(_iter_target_names(node.target))
         self.visit(node.value)
 
     def visit_AugAssign(self, node):
-        self.names.update(_iter_target_names(node.target))
+        self._bind_aug(_iter_target_names(node.target))
         self.visit(node.value)
 
     def visit_NamedExpr(self, node):
-        self.names.update(_iter_target_names(node.target))
+        self._bind(_iter_target_names(node.target))
         self.visit(node.value)
 
     def visit_For(self, node):
-        self.names.update(_iter_target_names(node.target))
+        self._bind(_iter_target_names(node.target))
         self.visit(node.iter)
         for stmt in list(node.body) + list(node.orelse):
             self.visit(stmt)
@@ -661,7 +656,7 @@ class _ScopeCollector:
     def visit_With(self, node):
         for item in node.items:
             if item.optional_vars is not None:
-                self.names.update(_iter_target_names(item.optional_vars))
+                self._bind(_iter_target_names(item.optional_vars))
             self.visit(item.context_expr)
         for stmt in node.body:
             self.visit(stmt)
@@ -670,45 +665,52 @@ class _ScopeCollector:
 
     def visit_Import(self, node):
         for alias in node.names:
-            self.names.add(alias.asname or alias.name.split('.')[0])
+            self._bind([alias.asname or alias.name.split('.')[0]])
 
     def visit_ImportFrom(self, node):
         for alias in node.names:
             if alias.name != '*':
-                self.names.add(alias.asname or alias.name)
+                self._bind([alias.asname or alias.name])
 
     def visit_ExceptHandler(self, node):
         if node.name:
-            self.names.add(node.name)
+            self._bind([node.name])
         if node.type:
             self.visit(node.type)
         for stmt in node.body:
             self.visit(stmt)
 
+    def _collect_walrus(self, node):
+        """Walrus targets inside a comprehension bind in the enclosing scope."""
+        ast_module = self._ast
+        if isinstance(node, (ast_module.Lambda, ast_module.FunctionDef,
+                             ast_module.AsyncFunctionDef, ast_module.ClassDef)):
+            return
+        if isinstance(node, ast_module.NamedExpr):
+            self._bind(_iter_target_names(node.target))
+            return
+        for child in ast_module.iter_child_nodes(node):
+            self._collect_walrus(child)
+
     def visit_ListComp(self, node):
-        return
+        self._collect_walrus(node)
 
-    def visit_SetComp(self, node):
-        return
-
-    def visit_DictComp(self, node):
-        return
-
-    def visit_GeneratorExp(self, node):
-        return
+    visit_SetComp = visit_ListComp
+    visit_DictComp = visit_ListComp
+    visit_GeneratorExp = visit_ListComp
 
     def visit_MatchAs(self, node):
         if node.name:
-            self.names.add(node.name)
+            self._bind([node.name])
         self.visit(node.pattern)
 
     def visit_MatchStar(self, node):
         if node.name:
-            self.names.add(node.name)
+            self._bind([node.name])
 
     def visit_MatchMapping(self, node):
         if node.rest:
-            self.names.add(node.rest)
+            self._bind([node.rest])
         for p in node.patterns:
             self.visit(p)
 
@@ -749,14 +751,14 @@ class _LoadCollector:
 class _UndefinedNameChecker:
     """Scope-aware undefined name checker with typo suggestions."""
 
-    def __init__(self, module_names, builtins, issues, difflib_module):
+    def __init__(self, module_names, builtins, issues, difflib_module, module_aug_only=None):
         import ast as ast_module
         self._ast = ast_module
         self.module_names = set(module_names)
         self.builtins = builtins
         self.issues = issues
         self._difflib = difflib_module
-        self.scopes = [set(module_names)]
+        self.scopes = [{'names': set(module_names), 'aug_only': set(module_aug_only or ())}]
         self.reported = set()
         self.in_class_body = False
         self.class_outer = []
@@ -772,7 +774,6 @@ class _UndefinedNameChecker:
                 self.visit(child)
 
     def _push_function(self, node):
-        ast_module = self._ast
         for d in node.decorator_list:
             self.visit(d)
         args = node.args
@@ -783,7 +784,10 @@ class _UndefinedNameChecker:
         else:
             outer = self.scopes[-1]
         collector = _collect_scope_names(node.body, args)
-        self.scopes.append(outer | collector.names)
+        self.scopes.append({
+            'names': outer['names'] | collector.names,
+            'aug_only': set(collector.aug_only),
+        })
         prev = self.in_class_body
         self.in_class_body = False
         for stmt in node.body:
@@ -805,7 +809,10 @@ class _UndefinedNameChecker:
             self.visit(kw.value)
         outer = self.scopes[-1]
         collector = _collect_scope_names(node.body)
-        self.scopes.append(outer | collector.names)
+        self.scopes.append({
+            'names': outer['names'] | collector.names,
+            'aug_only': set(collector.aug_only),
+        })
         prev = self.in_class_body
         self.class_outer.append(outer)
         self.in_class_body = True
@@ -826,7 +833,7 @@ class _UndefinedNameChecker:
             local.add(args.vararg.arg)
         if args.kwarg:
             local.add(args.kwarg.arg)
-        self.scopes.append(self.scopes[-1] | local)
+        self.scopes.append({'names': self.scopes[-1]['names'] | local, 'aug_only': set()})
         self.visit(node.body)
         self.scopes.pop()
 
@@ -837,7 +844,7 @@ class _UndefinedNameChecker:
             names.update(_iter_target_names(gen.target))
         if node.generators:
             self.visit(node.generators[0].iter)
-        self.scopes.append(self.scopes[-1] | names)
+        self.scopes.append({'names': self.scopes[-1]['names'] | names, 'aug_only': set()})
         for idx, gen in enumerate(node.generators):
             if idx > 0:
                 self.visit(gen.iter)
@@ -855,16 +862,16 @@ class _UndefinedNameChecker:
     visit_DictComp = _visit_comp
     visit_GeneratorExp = _visit_comp
 
-    def visit_Name(self, node):
-        ast_module = self._ast
-        if not isinstance(node.ctx, ast_module.Load):
-            return
-        name = node.id
+    def _check_name(self, node, name):
         if name in self.builtins:
             return
-        for scope in self.scopes:
-            if name in scope:
-                return
+        resolved = None
+        for scope in reversed(self.scopes):
+            if name in scope['names']:
+                resolved = scope
+                break
+        if resolved is not None and name not in resolved['aug_only']:
+            return
         lineno = getattr(node, 'lineno', 0)
         key = (name, lineno)
         if key in self.reported:
@@ -872,15 +879,19 @@ class _UndefinedNameChecker:
         self.reported.add(key)
         candidates = set(self.builtins) | self.module_names
         for scope in self.scopes:
-            candidates |= scope
+            candidates |= scope['names']
         matches = self._difflib.get_close_matches(
             name, [c for c in candidates if c != name], n=1, cutoff=0.72)
         suggestion = matches[0] if matches else None
-        message = f'Variable "{name}" is not defined'
-        fix = '# Define the variable before this line, or check the spelling'
-        if suggestion:
-            message += f'. Did you mean "{suggestion}"?'
-            fix = f'# Did you mean "{suggestion}"? Or define "{name}" first.'
+        if resolved is not None:
+            message = f'Variable "{name}" is used before it is assigned (no value before this update)'
+            fix = f'# Assign a value to "{name}" before updating it, or use "global"/"nonlocal"'
+        else:
+            message = f'Variable "{name}" is not defined'
+            fix = '# Define the variable before this line, or check the spelling'
+            if suggestion:
+                message += f'. Did you mean "{suggestion}"?'
+                fix = f'# Did you mean "{suggestion}"? Or define "{name}" first.'
         self.issues.append({
             'type': 'UndefinedVariable',
             'line': lineno,
@@ -889,6 +900,38 @@ class _UndefinedNameChecker:
             'fix': fix,
         })
 
+    def visit_Name(self, node):
+        if not isinstance(node.ctx, self._ast.Load):
+            return
+        self._check_name(node, node.id)
+
+    def visit_AugAssign(self, node):
+        target = node.target
+        if isinstance(target, self._ast.Name):
+            self._check_name(target, target.id)
+        else:
+            self.visit(target)
+        self.visit(node.value)
+
+
+def _operator_col(lines, left, right, lineno, op_text):
+    """Return the UTF-8 byte column of a binary operator between two nodes, or None."""
+    try:
+        if getattr(left, 'lineno', None) != lineno or getattr(right, 'lineno', None) != lineno:
+            return None
+        start = getattr(left, 'end_col_offset', None)
+        end = getattr(right, 'col_offset', None)
+        if start is None or end is None:
+            return None
+        line_bytes = lines[lineno - 1].encode('utf-8') if 0 < lineno <= len(lines) else b''
+        segment = line_bytes[start:end]
+        idx = segment.find(op_text.encode('ascii'))
+        if idx < 0:
+            return None
+        return start + idx
+    except Exception:
+        return None
+
 
 def _extra_source_issues(tree, code, builtins, loaded_names):
     """Find common bugs and bad patterns beyond undefined names."""
@@ -896,19 +939,23 @@ def _extra_source_issues(tree, code, builtins, loaded_names):
     import difflib
     issues = []
     seen = set()
+    code_lines = code.splitlines()
 
-    def report(kind, line, message, severity, fix, col=0):
+    def report(kind, line, message, severity, fix, col=None):
         key = (kind, line, message)
         if key in seen:
             return
         seen.add(key)
-        issues.append({
+        item = {
             'type': kind,
             'line': line,
             'message': message,
             'severity': severity,
             'fix': fix,
-        })
+        }
+        if col is not None:
+            item['col'] = col
+        issues.append(item)
 
     mutable_types = (ast_module.List, ast_module.Dict, ast_module.Set,
                      ast_module.ListComp, ast_module.DictComp, ast_module.SetComp)
@@ -977,13 +1024,16 @@ def _extra_source_issues(tree, code, builtins, loaded_names):
     # Comparisons, bare except, division by zero
     for node in ast_module.walk(tree):
         if isinstance(node, ast_module.Compare):
+            left = node.left
             for op, right in zip(node.ops, node.comparators):
                 if isinstance(op, (ast_module.Eq, ast_module.NotEq)) and isinstance(right, ast_module.Constant) and right.value is None:
                     op_text = '==' if isinstance(op, ast_module.Eq) else '!='
+                    col = _operator_col(code_lines, left, right, node.lineno, op_text)
                     report('CompareToNone', node.lineno,
                            f'Use "{"is" if isinstance(op, ast_module.Eq) else "is not"} None" instead of "{op_text} None"',
                            'style',
-                           'Replace "== None" with "is None" (or "!= None" with "is not None")')
+                           'Replace "== None" with "is None" (or "!= None" with "is not None")',
+                           col=col)
                 elif isinstance(op, (ast_module.Is, ast_module.IsNot)) and isinstance(right, ast_module.Constant):
                     if right.value is not None and not isinstance(right.value, bool):
                         op_text = 'is' if isinstance(op, ast_module.Is) else 'is not'
@@ -991,6 +1041,7 @@ def _extra_source_issues(tree, code, builtins, loaded_names):
                                f'Use "{"==" if isinstance(op, ast_module.Is) else "!="}" instead of "{op_text}" with literal {right.value!r}',
                                'warning',
                                f'# Use the equality operator for values: == {right.value!r}')
+                left = right
 
         elif isinstance(node, ast_module.ExceptHandler) and node.type is None:
             report('BareExcept', node.lineno,
@@ -1083,7 +1134,6 @@ def _extra_source_issues(tree, code, builtins, loaded_names):
                         for elt in node.value.elts:
                             if isinstance(elt, ast_module.Constant) and isinstance(elt.value, str):
                                 all_names.add(elt.value)
-    code_lines = code.splitlines()
     for node in ast_module.walk(tree):
         if isinstance(node, ast_module.Import):
             for alias in node.names:
@@ -1112,7 +1162,17 @@ def _extra_source_issues(tree, code, builtins, loaded_names):
                            'style',
                            f'# Remove the unused import "{bound}"')
 
-    # Unused local variables in functions
+    # Unused local variables in functions (per-function scope, not module-wide)
+    def _walk_own_scope(body):
+        stack = list(reversed(body))
+        while stack:
+            current = stack.pop()
+            yield current
+            if isinstance(current, (ast_module.FunctionDef, ast_module.AsyncFunctionDef,
+                                    ast_module.ClassDef, ast_module.Lambda)):
+                continue
+            stack.extend(reversed(list(ast_module.iter_child_nodes(current))))
+
     for node in ast_module.walk(tree):
         if isinstance(node, (ast_module.FunctionDef, ast_module.AsyncFunctionDef)):
             params = set()
@@ -1125,17 +1185,24 @@ def _extra_source_issues(tree, code, builtins, loaded_names):
             collector = _ScopeCollector()
             for stmt in node.body:
                 collector.visit(stmt)
+            skipped = params | collector.globals | collector.nonlocals
             assigned_lines = {}
+            for sub in _walk_own_scope(node.body):
+                if isinstance(sub, ast_module.Assign):
+                    for target in sub.targets:
+                        for name in _iter_target_names(target):
+                            assigned_lines.setdefault(name, getattr(sub, 'lineno', 0))
+                elif isinstance(sub, ast_module.AnnAssign) and sub.value is not None:
+                    for name in _iter_target_names(sub.target):
+                        assigned_lines.setdefault(name, getattr(sub, 'lineno', 0))
+            loads = _LoadCollector()
             for stmt in node.body:
-                for sub in ast_module.walk(stmt):
-                    if isinstance(sub, ast_module.Assign):
-                        for target in sub.targets:
-                            for name in _iter_target_names(target):
-                                assigned_lines.setdefault(name, getattr(sub, 'lineno', 0))
+                loads.visit(stmt)
+            used = loads.loaded
             for name, line in assigned_lines.items():
-                if name in params or name.startswith('_') or name in node.name:
+                if name in skipped or name.startswith('_'):
                     continue
-                if name not in loaded_names:
+                if name not in used:
                     report('UnusedVariable', line,
                            f'Variable "{name}" is assigned but never used',
                            'style',
@@ -1228,9 +1295,15 @@ def _analyze_source_code(code: str) -> Dict[str, Any]:
     loaded_names = load_collector.loaded
 
     # Scope-aware undefined names
-    checker = _UndefinedNameChecker(module_names, builtins, issues, difflib)
-    for stmt in tree.body:
-        checker.visit(stmt)
+    has_star_import = any(
+        isinstance(sub, ast_module.ImportFrom) and any(alias.name == '*' for alias in sub.names)
+        for sub in ast_module.walk(tree)
+    )
+    if not has_star_import:
+        checker = _UndefinedNameChecker(module_names, builtins, issues, difflib,
+                                        module_aug_only=module_collector.aug_only)
+        for stmt in tree.body:
+            checker.visit(stmt)
 
     # Extra bug checks
     issues.extend(_extra_source_issues(tree, code, builtins, loaded_names))
@@ -1249,22 +1322,47 @@ def _analyze_source_code(code: str) -> Dict[str, Any]:
     has_fix = False
     fixed_lines = list(lines)
 
+    # Replace only the operator token itself (byte column from the AST), never string text.
+    compare_cols = {}
+    for issue in issues:
+        if issue['type'] == 'CompareToNone' and isinstance(issue.get('col'), int):
+            compare_cols.setdefault(issue.get('line', 0) - 1, set()).add(issue['col'])
+
+    for line_idx, cols in compare_cols.items():
+        if not (0 <= line_idx < len(lines)):
+            continue
+        raw = fixed_lines[line_idx].encode('utf-8')
+        changed = False
+        for col in sorted(cols, reverse=True):
+            if raw[col:col + 2] == b'==':
+                replacement = b'is'
+            elif raw[col:col + 2] == b'!=':
+                replacement = b'is not'
+            else:
+                continue
+            before, after = raw[:col], raw[col + 2:]
+            if not before.endswith(b' '):
+                before += b' '
+            if not after.startswith(b' '):
+                after = b' ' + after
+            raw = before + replacement + after
+            changed = True
+        if changed:
+            new_line = raw.decode('utf-8')
+            if new_line != lines[line_idx]:
+                fixed_lines[line_idx] = new_line
+                has_fix = True
+
     for issue in issues:
         line_idx = issue.get('line', 0) - 1
         if not (0 <= line_idx < len(lines)):
             continue
-        original = lines[line_idx]
-        fixed = original
-        if issue['type'] == 'CompareToNone':
-            fixed = original.replace('== None', 'is None').replace('!= None', 'is not None')
-        elif issue['type'] == 'BareExcept':
-            stripped = original.strip()
-            if stripped == 'except:':
-                indent = original[:len(original) - len(original.lstrip())]
-                fixed = indent + 'except Exception:'
-        if fixed != original:
-            fixed_lines[line_idx] = fixed
-            has_fix = True
+        if issue['type'] == 'BareExcept':
+            current = fixed_lines[line_idx]
+            if current.strip() == 'except:':
+                indent = current[:len(current) - len(current.lstrip())]
+                fixed_lines[line_idx] = indent + 'except Exception:'
+                has_fix = True
 
     fixed_code = '\n'.join(fixed_lines)
     if fixed_code == code:
