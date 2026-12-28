@@ -51,13 +51,14 @@ def api_docs():
             "/": "Web UI",
             "/api": "API documentation",
             "/health": "Health check",
-            "/debug": "POST - Debug an error",
+            "/debug": "POST - Debug an error with the AI agents (falls back to offline explanation)",
             "/api/debug": "POST - Debug an error (alias)",
             "/api/explain": "POST - Explain any error in any language (offline, no LLM)",
+            "/api/scan": "POST - Scan Python source code for bugs and generate fixed code (offline)",
+            "/api/sessions": "GET - List recent debugging sessions",
             "/api/agents": "GET - Get debugging agents info",
-            "/api/infrastructure/<agent>": "POST - Run infrastructure agent",
+            "/api/infrastructure/<agent>": "POST - Run infrastructure agent (AI, with offline fallback)",
             "/api/infrastructure/full-audit": "POST - Run full infrastructure audit",
-            "/api/infrastructure/incident": "POST - Respond to incident",
             "/infrastructure": "GET - Infrastructure management UI"
         }
     })
@@ -89,9 +90,6 @@ def debug_error():
             'codebase_path': data.get('codebase_path', '.')
         }
 
-        orchestrator = get_orchestrator()
-        result = orchestrator.run_full_debugging_cycle(error_context)
-
         from code_debugger.error_explainer import explain_error
         explanation = explain_error(
             error_context['error_trace'],
@@ -99,17 +97,34 @@ def debug_error():
             failing_line=error_context.get('failing_line'),
             language=data.get('language'),
         )
-        return jsonify({
-            "success": True,
-            "validation_passed": result['validation_passed'],
-            "final_report": result['final_report'],
-            "agents_used": [item['agent'] for item in result['session_history']],
-            "root_cause_analysis": result['root_cause_analysis']['final_output'],
-            "solution_architecture": result['solution_architecture']['final_output'],
-            "reliability_validation": result['reliability_validation']['final_output'],
-            "explanation": explanation.to_dict(),
-            "explanation_markdown": explanation.to_markdown(),
-        })
+
+        try:
+            orchestrator = get_orchestrator()
+            result = orchestrator.run_full_debugging_cycle(error_context)
+            return jsonify({
+                "success": True,
+                "mode": "ai",
+                "validation_passed": result['validation_passed'],
+                "final_report": result['final_report'],
+                "agents_used": [item['agent'] for item in result['session_history']],
+                "root_cause_analysis": result['root_cause_analysis']['final_output'],
+                "solution_architecture": result['solution_architecture']['final_output'],
+                "reliability_validation": result['reliability_validation']['final_output'],
+                "explanation": explanation.to_dict(),
+                "explanation_markdown": explanation.to_markdown(),
+            })
+        except Exception as agent_error:
+            # AI pipeline unavailable (bad/missing API key, network, quota).
+            # Still return the offline explanation so the UI stays useful.
+            return jsonify({
+                "success": False,
+                "mode": "offline",
+                "error": f"AI agents unavailable: {agent_error}",
+                "final_report": explanation.to_markdown(),
+                "agents_used": [],
+                "explanation": explanation.to_dict(),
+                "explanation_markdown": explanation.to_markdown(),
+            })
     except Exception as e:
         return jsonify({
             "success": False,
@@ -140,6 +155,48 @@ def explain_error_endpoint():
         })
     except Exception as e:
         return jsonify({"success": False, "error": str(e), "type": type(e).__name__}), 500
+
+
+@app.route('/api/scan', methods=['POST'])
+def scan_source_code():
+    """Scan Python source code for bugs and generate fixed code. Offline, no LLM."""
+    try:
+        data = request.get_json()
+        code = (data or {}).get('code', '')
+        if not code.strip():
+            return jsonify({"success": False, "error": "Missing required field: code"}), 400
+
+        from code_debugger.v1_agents import _analyze_source_code
+        analysis = _analyze_source_code(code)
+        return jsonify({"success": True, **_analysis_response(analysis)})
+    except Exception as e:
+        return jsonify({"success": False, "error": str(e), "type": type(e).__name__}), 500
+
+
+def _analysis_response(analysis: dict) -> dict:
+    return {
+        "issues": analysis.get('issues', []),
+        "has_errors": analysis.get('has_errors', False),
+        "has_fix": analysis.get('has_fix', False),
+        "fixed_code": analysis.get('fixed_code', ''),
+        "summary": analysis.get('summary', ''),
+    }
+
+
+@app.route('/api/sessions', methods=['GET'])
+def list_sessions():
+    """List recent debugging sessions (newest first)."""
+    try:
+        sessions = get_orchestrator().list_all_sessions()
+        return jsonify({"success": True, "sessions": sessions[:50]})
+    except Exception as e:
+        return jsonify({"success": True, "sessions": [], "warning": str(e)})
+
+
+@app.route('/api/languages', methods=['GET'])
+def list_explain_languages():
+    from code_debugger.error_explainer import supported_languages
+    return jsonify({"languages": supported_languages()})
 
 
 @app.route('/api/agents', methods=['GET'])
@@ -243,8 +300,35 @@ def get_agents():
         ]
     })
 
+@app.route('/api/infrastructure/full-audit', methods=['POST'])
+def run_full_infrastructure_audit():
+    try:
+        result = get_infra_orchestrator().run_full_infrastructure_audit()
+        return jsonify({"success": True, "mode": "ai", "result": result})
+    except Exception as e:
+        # Offline fallback: run deterministic local checks for all 5 agents.
+        from code_debugger.infra_local import analyze_infrastructure_locally
+        local = {}
+        for key in ('infrastructure', 'security', 'performance', 'cost', 'incident'):
+            try:
+                local[key] = analyze_infrastructure_locally(key)
+            except Exception as local_error:
+                local[key] = {"agent": key, "output": f"Local analysis failed: {local_error}"}
+        return jsonify({
+            "success": True,
+            "mode": "offline",
+            "warning": f"AI agents unavailable ({e}); showing offline local analysis.",
+            "result": local,
+        })
+
+
 @app.route('/api/infrastructure/<agent_type>', methods=['POST'])
 def run_infrastructure_agent(agent_type):
+    data = request.get_json(silent=True) or {}
+    description = data.get('description')
+    valid = ('infrastructure', 'security', 'performance', 'cost', 'incident')
+    if agent_type not in valid:
+        return jsonify({"success": False, "error": f"Unknown agent type: {agent_type}"}), 400
     try:
         orch = get_infra_orchestrator()
         agents = {
@@ -252,33 +336,22 @@ def run_infrastructure_agent(agent_type):
             'security': orch.run_security_audit,
             'performance': orch.run_performance_optimization,
             'cost': orch.run_cost_analysis,
-            'incident': orch.run_incident_response,
+            'incident': lambda: orch.run_incident_response(description),
         }
-        if agent_type not in agents:
-            return jsonify({"success": False, "error": f"Unknown agent type: {agent_type}"}), 400
         result = agents[agent_type]()
-        return jsonify({"success": True, "result": result})
+        return jsonify({"success": True, "mode": "ai", "result": result})
     except Exception as e:
-        return jsonify({"success": False, "error": str(e), "type": type(e).__name__}), 500
-
-@app.route('/api/infrastructure/full-audit', methods=['POST'])
-def run_full_infrastructure_audit():
-    try:
-        result = get_infra_orchestrator().run_full_infrastructure_audit()
-        return jsonify({"success": True, "result": result})
-    except Exception as e:
-        return jsonify({"success": False, "error": str(e), "type": type(e).__name__}), 500
-
-@app.route('/api/infrastructure/incident', methods=['POST'])
-def respond_to_incident():
-    try:
-        data = request.get_json()
-        if not data or 'description' not in data:
-            return jsonify({"success": False, "error": "Missing incident description"}), 400
-        result = get_infra_orchestrator().run_incident_response(data['description'])
-        return jsonify({"success": True, "result": result})
-    except Exception as e:
-        return jsonify({"success": False, "error": str(e), "type": type(e).__name__}), 500
+        try:
+            from code_debugger.infra_local import analyze_infrastructure_locally
+            result = analyze_infrastructure_locally(agent_type, description)
+            return jsonify({
+                "success": True,
+                "mode": "offline",
+                "warning": f"AI agent unavailable ({e}); showing offline local analysis.",
+                "result": result,
+            })
+        except Exception as local_error:
+            return jsonify({"success": False, "error": str(local_error), "type": type(local_error).__name__}), 500
 
 if __name__ == '__main__':
     port = int(os.environ.get('PORT', 5000))

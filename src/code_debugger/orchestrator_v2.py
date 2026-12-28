@@ -137,9 +137,11 @@ class DebuggingOrchestratorV2:
 
         finally:
             if self.observability:
-                self.observability.end_session(
-                    "completed" if final_result and final_result.success else "failed"
-                )
+                if isinstance(final_result, dict):
+                    ok = bool(final_result.get("success"))
+                else:
+                    ok = bool(getattr(final_result, "success", False))
+                self.observability.end_session("completed" if ok else "failed")
 
     async def _stage_1_fast_enrichment(self, error_context: Dict[str, Any]) -> Dict[str, Any]:
         result = {"error_type": "UnknownError", "rag_context": None, "pattern_hints": []}
@@ -198,6 +200,12 @@ class DebuggingOrchestratorV2:
             f"=== {name.upper()} ===\n{r.output}"
             for name, r in agents_results.items()
         ])
+
+        if agents_results and not any(r.success for r in agents_results.values()):
+            # Every agent failed (for example a bad/missing LLM API key).
+            # Raise so the caller uses the clean offline explanation fallback.
+            first_error = next(iter(agents_results.values())).output
+            raise RuntimeError(first_error)
 
         return {
             "agents_results": agents_results,
